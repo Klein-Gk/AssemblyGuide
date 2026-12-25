@@ -10,6 +10,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/AssemblyGuide "$APP/Contents/MacOS/AssemblyGuide"
 cp -R ui "$APP/Contents/Resources/ui"
+node scripts/licenses.cjs "$APP/Contents/Resources/Open Source Licenses.txt"
 if [[ ! -f build/AppIcon.icns ]]; then
   ICONSET=build/AppIcon.iconset
   rm -rf "$ICONSET"; mkdir -p "$ICONSET"
