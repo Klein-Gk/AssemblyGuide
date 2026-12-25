@@ -169,9 +169,11 @@ async function readSTEP(buf, fallback) {
 }
 
 // Project files: a zip holding doc.json and one raw float32 block per mesh
-export function pack(json, geos) {
+const TYPE = { jpg: 'image/jpeg', png: 'image/png' }
+export function pack(json, geos, images = []) {
   const f = { 'doc.json': strToU8(json) }
   for (const [id, pos] of geos) f[`geo/${id}.bin`] = [new Uint8Array(pos.buffer, pos.byteOffset, pos.byteLength), { level: 1 }]
+  for (const [name, url] of images) f[`img/${name}`] = [Uint8Array.from(atob(url.split(',')[1]), c => c.charCodeAt(0)), { level: 0 }]
   return zipSync(f)
 }
 export function unpack(buf) {
@@ -180,5 +182,11 @@ export function unpack(buf) {
   if (!z?.['doc.json']) throw new Error("That isn't an Assembly Guide project.")
   const geos = new Map()
   for (const k in z) if (k.startsWith('geo/')) geos.set(k.slice(4, -4), new Float32Array(z[k].slice().buffer))
-  return { doc: JSON.parse(strFromU8(z['doc.json'])), geos }
+  const images = new Map()
+  for (const k in z) {
+    const name = k.slice(4), type = TYPE[name.split('.').pop()]; if (!k.startsWith('img/') || !type) continue
+    let s = ''; for (let i = 0; i < z[k].length; i += 32768) s += String.fromCharCode(...z[k].subarray(i, i + 32768))
+    images.set(name, `data:${type};base64,${btoa(s)}`)
+  }
+  return { doc: JSON.parse(strFromU8(z['doc.json'])), geos, images }
 }

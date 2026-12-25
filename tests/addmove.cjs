@@ -10,14 +10,16 @@ srv.listen(0, async () => {
   const names = () => p.evaluate(() => app.S.doc.steps.map(s => s.parts.map(x => app.M.part(x.id).name).join('+')).join()), json = () => p.evaluate(() => JSON.stringify(app.S.doc))
   const pos = () => p.evaluate(() => app.S.doc.parts.map(q => q.pos.map(v => +v.toFixed(2))))
   const mv = (i, n) => p.evaluate(([i, n]) => { const id = n == null ? app.ui.mv.id : app.S.doc.parts[n].id, m = app.M.stepState(i).moves.find(m => m.p.id === id); return { end: m.p.pos.map(v => +v.toFixed(2)), start: m.p.pos.map((v, k) => +(v + m.off.getComponent(k)).toFixed(2)), arrow: !!m.arrow } }, [i, n])
-  const up = async (i, dy) => { const c = await at((await mv(i))[await p.evaluate(() => app.ui.mv.spot)]); await drag([c[0], c[1] - 76], 0, dy) }
+  // drags the handles' up arrow; they sit in the middle of everything that moves together
+  const up = async (i, dy) => { const [spot, ns] = await p.evaluate(() => { const { ui, M, S } = app; return [ui.mv.spot, (ui.draft ? ui.draft.ids : M.matesIn(ui.mv.id, ui.step)).map(id => S.doc.parts.findIndex(q => q.id === id))] }), vs = []; for (const n of ns) vs.push((await mv(i, n))[spot]); const c = await at([0, 1, 2].map(k => vs.reduce((s, v) => s + v[k], 0) / vs.length)); await drag([c[0], c[1] - 76], 0, dy) }
   try {
     await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await wait(200); await p.click('text=Make steps'); await wait(700)
     assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin')
     const p0 = await pos(), later = await mv(2, 2), other = await mv(1, 1)
     // a part that comes in later also moves in step 2: its new move ends where the later one starts
-    await p.click('#left .step:nth-of-type(2)'); await p.click('#right >> text=Add a move to this step'); await wait(150); await shot('a1-empty')
-    const pick = n => p.evaluate(n => { const s = document.querySelector('#right select'); s.value = app.S.doc.parts[n].id; s.dispatchEvent(new Event('change')) }, n)
+    await p.click('#left .step:nth-of-type(2)'); await p.click('#tools >> text=Add move to this step'); await wait(150); await shot('a1-empty')
+    const row = async n => `#right [data-check="${await p.evaluate(n => app.S.doc.parts[n].id, n)}"]`, check = async n => { await p.locator(await row(n)).check(); await wait(60) }, uncheck = async n => { await p.locator(await row(n)).uncheck(); await wait(60) }
+    const pick = async n => { for (const o of await p.evaluate(() => app.ui.draft.ids.map(id => app.S.doc.parts.findIndex(q => q.id === id)))) if (o !== n && await p.locator(await row(o)).isChecked().catch(() => false)) await uncheck(o); await check(n) }
     await pick(2); await wait(200); await shot('a2-draft')
     await p.click('#tools >> text=Save move'); assert(await p.evaluate(() => !!app.ui.draft), 'nothing moved, nothing saved')
     await up(1, -60); await shot('a3-dragged'); await p.click('#tools >> text=Save move'); await wait(200); await shot('a4-saved')
@@ -38,7 +40,19 @@ srv.listen(0, async () => {
     await p.evaluate(() => app.S.doc.steps.forEach(s => { delete s.hidden })); await p.click('#left .step:nth-of-type(4)'); await wait(200)
     const c = await at([0, 0, 38.1]); await p.mouse.click(...c); await wait(150); await shot('a6-clicked'); await p.click('#tools >> text=Move Lid'); await up(3, -50); await p.click('#tools >> text=Save move'); assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin+Lid')
     // a group joins as one
-    await p.click('#undo'); await p.evaluate(() => { app.M.makeGroup([app.S.doc.parts[3].id, app.S.doc.parts[4].id]) }); await p.click('#left .step:nth-of-type(2)'); await p.click('#tools >> text=Add move to this step'); await pick(3); await up(1, -40); await p.click('#tools >> text=Save move'); assert.equal(await names(), 'Box,Divider+Pin+Pin,Lid,Pin+Pin')
+    await p.click('#undo'); await p.evaluate(() => { app.M.makeGroup([app.S.doc.parts[3].id, app.S.doc.parts[4].id]) }); await p.click('#left .step:nth-of-type(2)'); await p.click('#tools >> text=Add move to this step'); await pick(3); await up(1, -40); await p.click('#tools >> text=Save move'); assert.equal(await names(), 'Box,Divider+Pin+Pin,Lid,Pin+Pin'); assert(!(await p.evaluate(() => app.ui.draft)), 'saved')
+    // ---- several objects at once, dragged together
+    await p.click('#undo'); await p.evaluate(() => { app.S.doc.groups = [] }); await p.click('#left .step:nth-of-type(4)'); const j2 = await json(), q0 = await pos()
+    await p.click('#time >> text=New move'); await check(1); await check(3); assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin,Divider+Pin'); await up(4, -50); let A = await mv(4, 1), B = await mv(4, 3)
+    assert(A.start[2] > A.end[2] + 3 && Math.abs((A.start[2] - A.end[2]) - (B.start[2] - B.end[2])) < 0.02, JSON.stringify([A, B]))
+    await check(4); const C = await mv(4, 4); assert(Math.abs((C.start[2] - C.end[2]) - (A.start[2] - A.end[2])) < 0.02, 'a late one follows along'); assert.deepEqual(await mv(4, 1), A, 'the rest keep their move'); await shot('b1-several')
+    await uncheck(3); assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin,Divider+Pin'); await p.click('#tools >> text=End spot'); await wait(120); await up(4, -30); await uncheck(4); assert.deepEqual((await pos())[4], q0[4], 'unchecked after dragging: back where it was')
+    await uncheck(1); assert.deepEqual(await pos(), q0); assert(await p.locator('#tools >> text=Save move').isDisabled()); await check(0); await p.click('#tools >> text=Cancel'); assert.equal(await json(), j2)
+    // ---- the same checklist on a step that is already there
+    await p.click('#left .step:nth-of-type(2)'); await wait(100); assert.deepEqual(await p.locator('#right [data-check]').evaluateAll(es => es.map(e => e.checked)), [false, true, false, false, false])
+    await check(3); assert.equal(await names(), 'Box,Divider+Pin,Lid,Pin+Pin'); assert.deepEqual(await pos(), q0); await uncheck(1); assert.equal(await names(), 'Box,Pin,Lid,Pin+Pin'); await p.click('#undo'); await p.click('#undo'); assert.equal(await json(), j2)
+    await check(0); assert.match(await p.locator('#right').textContent(), /Not moving yet/); assert.deepEqual(await p.evaluate(() => { const s = app.M.stepState(1); return [s.base.length, s.moves.length, s.moves.every(m => m.off.toArray().every(isFinite))] }), [0, 2, true]); await shot('b2-step'); await up(1, -40); assert(!/Not moving yet/.test(await p.locator('#right').textContent())); assert((await mv(1, 0)).arrow); await p.click('#undo'); await p.click('#undo'); assert.equal(await json(), j2)
+    await p.locator(await row(2)).focus(); await p.keyboard.press('Space'); await wait(80); assert.equal(await names(), 'Box,Divider+Lid,Lid,Pin+Pin'); await p.keyboard.press('Space'); await wait(80); assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin', 'keyboard keeps its place')
     // the toolbar still fits
     assert(await p.evaluate(() => { const s = document.getElementById('stage').getBoundingClientRect(); return [...document.querySelectorAll('#tools button')].every(b => { const r = b.getBoundingClientRect(); return r.left >= s.left && r.right <= s.right }) }), 'toolbar cut off')
     console.log('addmove: ok')

@@ -6,7 +6,7 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 export const uid = () => Math.random().toString(36).slice(2, 10)
 export const blank = () => ({
   v: 1, title: '', by: '', intro: '', logo: null, paper: 'letter', perPage: 2, accent: '#d9472b', look: 'real',
-  labels: true, cover: true, partsPage: true, parts: [], groups: [], steps: [], view: { ...VIEW }, plate: false
+  labels: true, cover: true, partsPage: true, parts: [], groups: [], steps: [], pages: [], items: [], styles: { title: {}, note: {} }, view: { ...VIEW }, plate: false
 })
 export const VIEW = { az: 0.6, el: 0.5, zoom: 1, px: 0, py: 0 }
 export const DIRS = {
@@ -14,6 +14,7 @@ export const DIRS = {
   right: ['From the right', [1, 0, 0]], front: ['From the front', [0, -1, 0]], back: ['From the back', [0, 1, 0]]
 }
 export const S = { doc: blank() }
+export const images = new Map()   // name -> data URL, for pictures on the guide's own pages
 export const geos = new Map()   // id -> { geo, pos (Float32Array), sig }
 
 /** Lets long run-together names wrap between words. */
@@ -185,8 +186,9 @@ export function stepState(i) {
   const there = S.doc.parts.filter(p => !here.has(p.id)).map(p => standing(p, i)).filter(Boolean), before = there.filter(p => !hidden.has(p.id))
   let items = st.parts.map(x => ({ x, p: part(x.id) })).filter(o => o.p).map(({ x, p }) => ({ x, p: { ...p, ...endOf(x) }, was: moved(x.id, i) && standing(p, i) }))
   let base = []
-  if (!there.length && items.length && !items[0].x.start && !items[0].was) { const first = mates(items[0].x.id); base = items.filter(o => first.includes(o.x.id)).map(o => o.p); items = items.filter(o => !first.includes(o.x.id)) }
-  const placed = [...before, ...base], solid = [...there, ...base], moves = [], groups = new Map()
+  const again = there.length ? [] : items.filter(o => o.was).map(o => o.p)      // all that is there so far moves in this very step
+  if (!there.length && !again.length && items.length && !items[0].x.start) { const first = mates(items[0].x.id); base = items.filter(o => first.includes(o.x.id)).map(o => o.p); items = items.filter(o => !first.includes(o.x.id)) }
+  const placed = [...before, ...base, ...again], solid = [...there, ...base, ...again], moves = [], groups = new Map()
   // Arrow: from the edge of what moves, at its starting spot, to the middle of its end spot. A group gets one.
   const arrows = ms => {
     const end = box(ms.map(m => m.p)).getCenter(new THREE.Vector3()), at = ms.map(m => ({ ...m.p, quat: m.quat || m.p.quat, pos: m.off.toArray().map((v, k) => v + m.p.pos[k]) })), start = box(at).getCenter(new THREE.Vector3())
@@ -196,12 +198,12 @@ export function stepState(i) {
   }
   for (const u of units(items.map(o => o.x.id))) {
     const os = items.filter(o => u.ids.includes(o.x.id))
-    const again = o => o.was && !o.x.start && o.x.dir === 'auto'      // moves again: starts from where it was left
-    if (os.some(o => o.x.start || again(o)) && st.apart !== false) {
+    const onward = o => o.was && !o.x.start && o.x.dir === 'auto'      // moves again: starts from where it was left
+    if (os.some(o => o.x.start || onward(o)) && st.apart !== false) {
       const lead = os.find(o => o.x.start)?.x.start
       const ms = os.map(o => {
-        const off = new THREE.Vector3(...(o.x.start || (again(o) ? o.was.pos.map((v, k) => v - o.p.pos[k]) : lead || [0, 0, 0]))), z = off.z / (off.length() || 1)
-        return { p: o.p, again: !!o.was, dir: z > 0.9 ? 'up' : 'start', off, quat: again(o) ? o.was.quat : o.x.quat, arrow: null }
+        const off = new THREE.Vector3(...(o.x.start || (onward(o) ? o.was.pos.map((v, k) => v - o.p.pos[k]) : lead || [0, 0, 0]))), z = off.z / (off.length() || 1)
+        return { p: o.p, again: !!o.was, dir: z > 0.9 ? 'up' : 'start', off, quat: onward(o) ? o.was.quat : o.x.quat, arrow: null }
       })
       arrows(ms); moves.push(...ms); continue
     }
@@ -219,6 +221,11 @@ export function stepState(i) {
   return { before, base, moves, there, news: st.parts.map(x => part(x.id)).filter(Boolean) }
 }
 
+/** An extra blank page. where: 'cover', 'start', 'end' or the id of the step it follows. */
+export const newPage = where => ({ id: uid(), where })
+/** Words or a picture placed on a sheet. on: 'cover', 'parts0', a page's id or a step's id. x, y and w are shares of that area. */
+export const newText = (on, x, y, w, more) => ({ id: uid(), on, kind: 'text', x, y, w, text: '', size: 20, bold: false, align: 'left', color: '#1a1a1a', ...more })
+export const imagesIn = doc => (doc.items || []).filter(b => b.kind === 'image').map(b => b.img)
 export const newStep = (parts = []) => ({ id: uid(), parts: parts.map(id => ({ id, dir: 'auto' })), gap: 1, note: null, tip: '', hardware: [], hidden: [], view: null, apart: true })
 
 /** Works backwards: repeatedly takes off the smallest part that can slide free, then reverses the order. */

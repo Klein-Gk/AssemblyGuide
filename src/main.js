@@ -3,7 +3,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import * as F from './files.js'
 import * as M from './model.js'
 import * as V from './scene.js'
-import { build, PAPER } from './pages.js'
+import { build, itemsHTML, pageName, styleVars, PAPER } from './pages.js'
 
 const { S } = M, $ = id => document.getElementById(id), native = window.webkit?.messageHandlers?.app || window.nativeApp
 const h = (tag, props = {}, ...kids) => {
@@ -11,7 +11,7 @@ const h = (tag, props = {}, ...kids) => {
   for (const k in props) k.startsWith('on') ? e.addEventListener(k.slice(2), props[k]) : k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k])
   e.append(...kids.flat().filter(k => k != null && k !== false)); return e
 }
-const ui = { tab: 'arrange', step: 0, sel: [], tool: null, faces: [], joined: null, gizmo: 'translate', snap: true, t: 1, frame: null, mv: null, playing: 0, draft: null, look: null }
+const ui = { tab: 'arrange', step: 0, sel: [], tool: null, faces: [], joined: null, gizmo: 'translate', snap: true, t: 1, frame: null, mv: null, playing: 0, draft: null, look: null, pick: null, on: null }
 const canvas = $('view'), over = $('over')
 V.start(canvas)
 
@@ -44,10 +44,10 @@ function field(el, set, after = () => {}) {
 }
 
 let autoT, savedGeo = ''
-const geoKey = () => S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)).sort().join()
+const geoKey = () => [...S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)), ...M.imagesIn(S.doc)].sort().join()
 function pack() {
   const ids = new Set(S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)))
-  return F.pack(snapNow(), [...ids].map(id => [id, M.geos.get(id).pos]))
+  return F.pack(snapNow(), [...ids].map(id => [id, M.geos.get(id).pos]), [...new Set(M.imagesIn(S.doc))].filter(n => M.images.has(n)).map(n => [n, M.images.get(n)]))
 }
 const b64 = u8 => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = bad; r.readAsDataURL(new Blob([u8])) })
 function autosave() { if (native) { clearTimeout(autoT); autoT = setTimeout(flush, 1500) } }
@@ -55,7 +55,7 @@ async function flush() {
   clearTimeout(autoT); if (!native || !dirty) return
   dirty = false
   try {
-    const k = geoKey()      // the heavy geometry is only written when the parts themselves changed
+    const k = geoKey()      // geometry and pictures are heavy, so they are only written when they changed
     if (k !== savedGeo) { await native.postMessage({ op: 'autosave', file: 'session.asmguide', b64: await b64(pack()) }); savedGeo = k }
     await native.postMessage({ op: 'autosave', file: 'session.json', b64: await b64(new TextEncoder().encode(JSON.stringify({ k, doc: S.doc }))) })
   } catch (e) { dirty = true; console.error(e) }
@@ -68,20 +68,22 @@ async function saveFile(name, u8, type) {
 const fileName = () => (S.doc.title || 'Assembly guide').replace(/[<>:"/\\|?*]/g, '-')
 async function save() { document.activeElement?.blur?.(); leaveDraft(); const path = await busy('Saving…', () => saveFile(fileName() + '.asmguide', pack(), 'application/zip')); if (path) toast('Project saved.') }
 
-function load(doc, geos) {
+function load(doc, geos, images = []) {
+  M.images.clear(); for (const [n, url] of images) M.images.set(n, url)
   M.geos.clear(); V.forget(); gizmo.detach()
   for (const [id, pos] of geos) M.addGeo(id, pos)
   if (doc.parts.some(p => p.meshes.some(m => !M.geos.has(m.geo)))) throw new Error('That project is missing some of its parts.')
   S.doc = { ...M.blank(), ...doc }; past.length = future.length = 0
-  Object.assign(ui, { sel: [], step: 0, faces: [], tool: null, joined: null, frame: null, tab: S.doc.steps.length ? 'steps' : 'arrange' }); thumbs.clear()
+  Object.assign(ui, { sel: [], step: 0, faces: [], tool: null, joined: null, frame: null, pick: null, on: null, tab: S.doc.steps.length ? 'steps' : 'arrange' }); thumbs.clear()
   changed(); render()
 }
 
 // ---------- opening files
 async function openFiles(list) {
   leaveDraft()
+  const pics = [...list].filter(isPic); if (pics.length) { await addImages(pics); list = [...list].filter(f => !isPic(f)); if (!list.length) return }
   const files = [...list], project = files.find(f => /\.asmguide$/i.test(f.name))
-  if (project) return busy('Opening…', async () => { const r = F.unpack(await project.arrayBuffer()); load(r.doc, r.geos) })
+  if (project) return busy('Opening…', async () => { const r = F.unpack(await project.arrayBuffer()); load(r.doc, r.geos, r.images) })
   await busy('Reading files…', async () => {
     const got = [], bad = []
     for (const f of files) {
@@ -120,18 +122,21 @@ function sample() {
   ] }])
 }
 
+let job = 0, made = null
 // ---------- moving parts
 const gizmo = new TransformControls(V.camera, canvas), handle = new THREE.Object3D(), hl = new THREE.Group()
 V.extras.add(handle, gizmo.getHelper(), hl); gizmo.setSize(0.85)
 let drag0 = null
+/** What the handles move: everything checked for a new move, otherwise the part and its group. */
+const together = () => ui.draft ? ui.draft.ids : M.matesIn(ui.mv.id, ui.step)
 const entry = (id, i = ui.step) => S.doc.steps[i]?.parts.find(x => x.id === id)
 const isBase = (id, i = ui.step) => M.stepState(i).base.some(p => p.id === id)
 const startSpot = (id, i = ui.step) => ({ id, spot: isBase(id, i) ? 'end' : 'start' })
 const V3 = v => new THREE.Vector3(...v), Q4 = v => new THREE.Quaternion(...v)
 gizmo.addEventListener('mouseDown', () => {
   if (ui.tab !== 'steps') return
-  const { id, spot } = ui.mv, s = S.doc.steps[ui.step], ms = M.stepState(ui.step).moves
-  drag0 = { json: snapNow(), at: handle.position.clone(), q: handle.quaternion.clone(), frame: ui.last, spot, list: M.matesIn(id, ui.step).map(id => {
+  const { spot } = ui.mv, s = S.doc.steps[ui.step], ms = M.stepState(ui.step).moves
+  drag0 = { json: snapNow(), at: handle.position.clone(), q: handle.quaternion.clone(), frame: ui.last, spot, list: together().map(id => {
     const end = M.endOf(entry(id)), m = ms.find(m => m.p.id === id), x = entry(id)
     return { id, end: V3(end.pos), endQ: [...end.quat], start: V3(end.pos).add(m?.off || V3([0, 0, 0])), startQ: [...(m?.quat || end.quat)], fixed: !!(m && (x.start || m.again)) }
   }) }
@@ -160,7 +165,7 @@ gizmo.addEventListener('mouseUp', () => { if (drag0) { if (drag0.json !== snapNo
 gizmo.addEventListener('change', () => draw())
 function placeGizmo() {
   if (ui.tab === 'steps') {
-    const ids = ui.mv && ui.t === 1 && !ui.tool ? M.matesIn(ui.mv.id, ui.step) : [], ms = ids.length ? M.stepState(ui.step).moves.filter(m => ids.includes(m.p.id)) : []
+    const ids = ui.mv && ui.t === 1 && !ui.tool ? together() : [], ms = ids.length ? M.stepState(ui.step).moves.filter(m => ids.includes(m.p.id)) : []
     if (!ids.length || (ui.mv.spot === 'start' && !ms.length)) return gizmo.detach()
     if (!drag0) { handle.position.set(0, 0, 0); for (const id of ids) { handle.position.add(V3(M.endOf(entry(id)).pos)); const m = ms.find(m => m.p.id === id); if (ui.mv.spot === 'start' && m) handle.position.add(m.off) }; handle.position.divideScalar(ids.length); handle.quaternion.identity(); handle.updateMatrixWorld() }
   } else if (!(ui.tab === 'arrange' && ui.sel.length && ui.tool !== 'join')) return gizmo.detach()
@@ -181,14 +186,14 @@ let queued = false
 function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; drawNow() }) } }
 const theView = () => ui.tab === 'steps' ? V.viewOf(ui.step) : S.doc.view
 function drawNow() {
-  if (!S.doc.parts.length || ui.tab === 'pages') return
+  if (!S.doc.parts.length || onPaper()) return
   if (ui.tab === 'steps' && S.doc.steps[ui.step]) { ui.last = V.show({ step: ui.step, t: ui.t }, canvas, over, theView(), drag0?.frame); return }
   ui.frame ||= M.box(S.doc.parts)
   const v = theView(), b = new THREE.Box3(), m = V.measure([], v), f = ui.frame
   for (let i = 0; i < 8; i++) { const c = new THREE.Vector3(i & 1 ? f.max.x : f.min.x, i & 2 ? f.max.y : f.min.y, i & 4 ? f.max.z : f.min.z); b.expandByPoint(new THREE.Vector3(c.dot(m.right), c.dot(m.up), c.dot(m.d))) }
   V.show({ arrange: true }, canvas, over, v, { ...m, b })
 }
-new ResizeObserver(() => { gizmo.setSize(0.85 * 771 / Math.max(200, canvas.clientHeight)); draw(); if (ui.tab === 'pages') fitPages() }).observe($('stage'))
+new ResizeObserver(() => { gizmo.setSize(0.85 * 771 / Math.max(200, canvas.clientHeight)); draw(); if (onPaper()) fitPages() }).observe($('stage'))
 
 function setView(v) {      // a turned step keeps its own view; Put together turns the shared one
   if (ui.tab === 'steps' && S.doc.steps[ui.step]) S.doc.steps[ui.step].view = v; else S.doc.view = v
@@ -245,7 +250,7 @@ function click(hit, e) {
     edit(() => { for (const m of M.matesIn(id, ui.step)) { const x = entry(m); x.dir = 'custom'; x.vec = f.normal.toArray(); delete x.start; delete x.quat } })
   } else if (ui.tab === 'steps') {
     const r = canvas.getBoundingClientRect(), end = V.pickEnd(e.clientX - r.left, e.clientY - r.top, r.width, r.height)
-    if (ui.draft && hit && !ui.draft.ids.includes(hit.part.id) && !draftMoved()) return draftPart(hit.part.id)
+    if (ui.draft && hit && !ui.draft.ids.includes(hit.part.id) && !draftMoved()) return e.shiftKey || e.metaKey || e.ctrlKey ? setDraft([...ui.draft.ids, hit.part.id]) : draftPart(hit.part.id)
     if (ui.draft && ![hit?.part.id, end].some(id => ui.draft.ids.includes(id)) && hit && entry(hit.part.id)) return      // the step's other moves stay as they are
     ui.look = null
     if (hit && entry(hit.part.id)) ui.mv = startSpot(hit.part.id)
@@ -268,8 +273,9 @@ function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab))
   if (document.activeElement !== $('title')) $('title').value = S.doc.title
   document.title = S.doc.title || 'Assembly Guide'; document.documentElement.style.setProperty('--accent', S.doc.accent)
-  if (!S.doc.parts.length) { if (ui.tab === 'pages') ui.tab = 'arrange'; gizmo.detach(); return }
-  $('pages').hidden = ui.tab !== 'pages'; canvas.classList.toggle('picking', !!ui.tool)
+  if (!S.doc.parts.length) { if (onPaper()) ui.tab = 'arrange'; gizmo.detach(); return }
+  $('pages').hidden = !onPaper(); if (!onPaper()) made = null
+  canvas.classList.toggle('picking', !!ui.tool)
   if (ui.tab === 'steps') {      // always have one part of this step ready to place
     if (ui.mvStep !== S.doc.steps[ui.step]?.id || (ui.mv && !entry(ui.mv.id))) { const m = S.doc.steps[ui.step] && M.stepState(ui.step).moves[0]; ui.look = null; ui.mv = m ? { id: m.p.id, spot: 'start' } : null; ui.mvStep = S.doc.steps[ui.step]?.id }
   }
@@ -277,7 +283,7 @@ function render() {
   $('stime').hidden = $('time').hidden
   for (const id of ['left', 'time', 'tabs']) $(id).inert = !!ui.draft; for (const id of ['open', 'save', 'pdf']) $(id).disabled = !!ui.draft
   highlight(); placeGizmo(); renderLeft(); renderSide(); renderTools(); renderTime()
-  if (ui.tab === 'pages') paginate(); else draw()
+  if (onPaper()) paginate(); else draw()
 }
 function renderLeft() {
   const L = $('left'), y = L.scrollTop; L.replaceChildren()
@@ -298,6 +304,10 @@ function renderLeft() {
     for (const p of S.doc.parts) if (!M.groupOf(p.id)) L.append(row(p))
     if (S.doc.parts.length > 1 && !S.doc.groups.length) L.append(h('p', { className: 'soft' }, 'Shift-click several parts to group them.'))
     L.append(btn('Add files', () => $('file').click()))
+  } else if (ui.tab === 'words') {
+    const here = firstOn(layerOf(ui.on)?.closest('.page')) || inView()
+    L.append(h('h2', {}, 'Add to the page'), h('div', { className: 'row wrap' }, btn('Add text', addText, { className: 'go' }), btn('Add picture', () => $('picfile').click(), { className: 'go' }), btn('Add blank page', () => addBlank())), h('h3', {}, 'Pages'),
+      ...(made?.list || []).map((o, i) => h('button', { className: 'item' + (o.on === here ? ' on' : ''), 'data-sheet': o.on, onclick: () => { ui.on = o.on; choosePick(ownPage(o.on) ? { kind: 'page', id: o.on } : null); toSheet(o.on) } }, h('span', { className: 'soft', style: 'flex:none;width:16px' }, String(i + 1)), h('span', {}, ownPage(o.on) ? pageName(o.on) : o.name))))
   } else {
     const d = S.doc, page = () => { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) }
     L.append(h('h2', {}, 'Page setup'),
@@ -312,8 +322,10 @@ function renderLeft() {
   L.scrollTop = y
 }
 function renderSide() {
-  const R = $('right'); R.hidden = ui.tab === 'pages'; $('app').classList.toggle('wide', ui.tab === 'pages'); $('sright').hidden = ui.tab === 'pages'
-  R.replaceChildren(); if (ui.tab === 'steps') stepPanel(R); else if (ui.tab === 'arrange') partPanel(R)
+  const R = $('right'), wide = ui.tab === 'pages', y = R.scrollTop; R.hidden = wide; $('app').classList.toggle('wide', wide); $('sright').hidden = wide
+  ui.list = { top: R.querySelector('.parts')?.scrollTop || 0, back: document.activeElement?.dataset?.check }      // the checklist keeps its place
+  R.replaceChildren(); if (ui.tab === 'words') wordsPanel(R); else if (ui.tab === 'steps') stepPanel(R); else if (ui.tab === 'arrange') partPanel(R)
+  R.scrollTop = y
   $('undo').disabled = !past.length; $('redo').disabled = !future.length
 }
 function partPanel(R) {
@@ -344,13 +356,30 @@ const turnAll = axis => edit(() => { const q = new THREE.Quaternion().setFromAxi
 const useAsm = () => edit(() => { for (const p of S.doc.parts) if (p.asm) { p.pos = [...p.asm.pos]; p.quat = [...p.asm.quat] } ui.frame = null })
 const makeSteps = () => busy('Working out the order…', () => { ui.tool = null; edit(() => { S.doc.steps = M.autoSteps(); ui.step = 0; ui.tab = 'steps' }) })
 
+/** Every object with a checkbox. A group is one row. */
+function partList(on, set, hint = () => '') {
+  const ks = M.kinds(), { top, back } = ui.list
+  const L = h('div', { className: 'parts', role: 'group', 'aria-label': 'Objects that move' }, M.units(S.doc.parts.map(p => p.id)).map(u => { const yes = u.ids.some(id => on.includes(id)); return h('label', { className: 'item' + (yes ? ' on' : ''), 'data-part': u.ids[0] },
+    h('input', { type: 'checkbox', checked: yes, 'data-check': u.ids[0], onchange: e => set(u.ids, e.target.checked) }), h('img', { src: thumb(M.part(u.ids[0])), alt: '' }), h('span', {}, M.soft(M.unitName(u)), hint(u) && h('small', {}, hint(u))), u.group ? h('span', { className: 'soft', style: 'flex:none' }, `${u.ids.length} parts`) : h('i', { className: 'badge', style: 'font-style:normal' }, M.kindOf(ks, u.ids[0]).label)) }))
+  queueMicrotask(() => { L.scrollTop = top; if (back) L.querySelector(`[data-check="${back}"]`)?.focus({ preventScroll: true }) }); return L
+}
+/** Checking an object gives it a move in this step; unchecking takes the move away. */
+function setMoves(ids, on) {
+  ui.playing++; ui.t = 1; ui.tool = null; ui.look = null
+  edit(() => {
+    const s = S.doc.steps[ui.step]
+    if (!on) { s.parts = s.parts.filter(x => !ids.includes(x.id)); return }
+    const xs = ids.filter(id => !entry(id)).map(id => ({ id, dir: 'auto', end: spotAt(id, ui.step) }))
+    s.parts.push(...xs); s.hidden = (s.hidden || []).filter(id => !ids.includes(id)); M.settle(); ui.mv = startSpot(ids[0]); ui.mvStep = s.id
+  })
+}
 function stepPanel(R) {
   if (ui.draft) return draftPanel(R)
   const s = S.doc.steps[ui.step], i = ui.step
   if (!s) { R.append(h('h2', {}, 'No steps yet'), h('p', {}, 'Let the app work out an order from how the parts fit, or save each move yourself.'), h('div', { className: 'row wrap' }, btn('Make steps for me', makeSteps, { className: 'go' }), btn('New move', newMove))); return }
   const cur = () => S.doc.steps[i], ks = M.kinds(), auto = M.autoNote(i), state = M.stepState(i)
   R.append(h('div', { className: 'row' }, h('h2', { className: 'grow', style: 'margin:0' }, `Step ${i + 1}`), btn('Duplicate', () => edit(() => { const c = structuredClone(cur()); c.id = M.uid(); c.parts = []; S.doc.steps.splice(i + 1, 0, c); ui.step = i + 1 }), { className: 'mini', title: 'New step with the same view, note and hardware' }), btn('Delete', () => edit(() => { S.doc.steps.splice(i, 1); ui.step = Math.max(0, i - 1) }), { className: 'mini' })))
-  R.append(h('h3', {}, 'Parts added'))
+  R.append(h('h3', {}, 'Check what moves in this step'), partList(s.parts.map(x => x.id), setMoves))
   for (const u of M.units(s.parts.map(x => x.id))) {
     const x = entry(u.ids[0], i), p = M.part(x.id), base = state.base.some(b => b.id === p.id), k = M.kindOf(ks, p.id), each = f => u.ids.forEach(id => f(entry(id, i)))
     const sel = u.ids.includes(ui.mv?.id), spot = (t, k) => btn(t, () => { ui.mv = { id: x.id, spot: k }; ui.t = 1; ui.playing++; if (k === 'start' && s.apart === false) edit(() => { cur().apart = true }); else render() }, { className: 'mini' + (sel && ui.mv.spot === k ? ' on' : '') })
@@ -358,12 +387,10 @@ function stepPanel(R) {
       base ? h('div', { className: 'soft' }, 'The starting part, already in place') : h('select', { 'aria-label': 'Direction', onchange: e => { const v = e.target.value; if (v === 'face') { ui.tool = { dir: x.id }; render() } else edit(() => each(o => { o.dir = v; delete o.start; delete o.quat })) } },
         x.start && h('option', { value: 'hand', selected: true }, 'Start placed by hand'),
         h('option', { value: 'auto', selected: !x.start && x.dir === 'auto' }, x.start ? 'Automatic' : M.standing(p, i) && M.unused().indexOf(p) < 0 ? 'From where it was' : `Automatic (${(M.DIRS[state.moves.find(m => m.p.id === p.id)?.dir] || ['best fit'])[0].toLowerCase()})`), Object.entries(M.DIRS).map(([v, [t]]) => h('option', { value: v, selected: !x.start && x.dir === v }, t)), x.dir === 'custom' && !x.start && h('option', { value: 'custom', selected: true }, 'Square to the face you picked'), h('option', { value: 'face' }, 'Pick a face…')),
+      !base && s.apart !== false && u.ids.every(id => { const m = state.moves.find(m => m.p.id === id); return m && m.off.length() < 0.01 && (!m.quat || Q4(m.quat).angleTo(Q4(m.p.quat)) < 0.001) }) && h('div', { className: 'soft' }, 'Not moving yet. Drag its start spot or its end spot.'),
       !base && h('div', { className: 'row' }, spot('Start spot', 'start'), spot('End spot', 'end'))))
   }
   if (state.moves.length) R.append(h('p', { className: 'soft' }, 'Drag the handles to place a part. The see-through blue shape is its end spot, and it isn’t printed in the PDF.'))
-  R.append(btn('Add a move to this step', () => newMove(i), { className: 'go', style: 'margin-bottom:8px' }))
-  const free = M.unused()
-  if (free.length) R.append(h('select', { 'aria-label': 'Add a part', onchange: e => { const v = e.target.value; if (v) edit(() => { for (const id of M.mates(v)) if (free.some(p => p.id === id)) cur().parts.push({ id, dir: 'auto' }) }) } }, h('option', { value: '' }, `Add a part (${free.length} left)…`), M.units(free.map(p => p.id)).map(u => h('option', { value: u.ids[0] }, u.group ? u.group.name : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`))))
   showList(R, state)
   R.append(h('h3', {}, 'Instruction'), field(h('textarea', { value: s.note ?? auto, 'aria-label': 'Instruction' }), v => { cur().note = v }), s.note != null ? btn('Use automatic text', () => edit(() => { cur().note = null }), { className: 'mini' }) : '',
     h('div', { style: 'height:10px' }), textField('Tip or warning', s.tip, v => { cur().tip = v }, { placeholder: 'e.g. Don’t overtighten' }),
@@ -421,17 +448,21 @@ function newMove(into) {
   const step = joins ? into : S.doc.steps.length - 1
   Object.assign(ui, { step, t: 1, tool: null, mv: null, mvStep: S.doc.steps[step].id, look: null, gizmo: 'translate' }); render()
 }
-function draftPart(id) {      // starts and ends where the part is now, until one of them is dragged
-  const d = ui.draft, ids = [...M.mates(id)], view = { ...theView() }
-  if (d.extra) { S.doc.steps.splice(ui.step, 1); ui.step = d.into; d.extra = false }
-  else { const s = S.doc.steps[ui.step]; s.parts = s.parts.filter(x => !d.ids.includes(x.id)) }
-  M.settle()
-  if (d.into != null && ids.some(id => entry(id))) {      // it already moves in this step, so this move comes right after
-    const s = M.newStep(); s.view = view; s.hidden = [...(S.doc.steps[ui.step].hidden || [])]; S.doc.steps.splice(++ui.step, 0, s); d.extra = true
-  }
-  const s = S.doc.steps[ui.step], xs = ids.map(id => ({ id, dir: 'auto', start: [0, 0, 0], end: spotAt(id, ui.step) }))
-  s.parts.push(...xs); s.hidden = (s.hidden || []).filter(x => !ids.includes(x)); s.apart = true; d.ids = ids; M.settle(); past.length = Math.min(past.length, d.depth)
-  ui.mv = { id, spot: 'start' }; ui.mvStep = s.id; ui.look = null; render()
+const draftPart = id => setDraft(M.mates(id))
+/** The objects that move together. New ones start and end where they are now, or follow the move already set for the others. */
+function setDraft(want) {
+  const d = ui.draft, ids = [...new Set(want.flatMap(id => M.mates(id)))], was = S.doc.steps[ui.step], title = S.doc.title, spot = ui.mv?.spot || 'start', lead = drafted()[0]
+  const kept = new Map(drafted().map(x => [x.id, { ...structuredClone(x), end: structuredClone(M.endOf(x)) }])), view = { ...theView() }
+  S.doc = JSON.parse(d.json); S.doc.title = title      // back to before the move, then put it in again
+  const again = d.into != null && ids.some(id => entry(id, d.into)), same = again === d.extra; let s
+  if (d.into == null) { s = { ...M.newStep(), id: was.id }; S.doc.steps.push(s); ui.step = S.doc.steps.length - 1 }
+  else if (again) { s = M.newStep(); S.doc.steps.splice(d.into + 1, 0, s); ui.step = d.into + 1 }      // one of them already moves in this step, so this move comes right after
+  else { s = S.doc.steps[d.into]; ui.step = d.into }
+  if (same) s.note = was.note
+  s.view = view; s.hidden = (was.hidden || []).filter(x => !ids.includes(x)); if (ids.length) s.apart = true
+  const xs = ids.map(id => kept.get(id) || { id, dir: 'auto', start: [...(lead?.start || [0, 0, 0])], end: spotAt(id, ui.step) })
+  s.parts.push(...xs); d.ids = ids; d.extra = again; M.settle(); past.length = Math.min(past.length, d.depth)
+  ui.mv = ids.length ? { id: ids.includes(ui.mv?.id) ? ui.mv.id : ids[0], spot } : null; ui.mvStep = s.id; ui.look = null; render()
 }
 /** Where a part is at step i. If it only comes in later: where that later move starts, so the two follow on. */
 function spotAt(id, i) {
@@ -443,7 +474,7 @@ const drafted = () => (S.doc.steps[ui.step]?.parts || []).filter(x => ui.draft.i
 const draftMoved = () => drafted().some(x => Math.hypot(...x.start) > 0.01 || (x.quat && new THREE.Quaternion(...x.quat).angleTo(new THREE.Quaternion(...M.endOf(x).quat)) > 0.001))
 function saveMove() {
   const xs = drafted(), added = ui.draft.into != null && !ui.draft.extra
-  if (!xs.length) return toast('Click the part that moves first.')
+  if (!xs.length) return toast('Check what moves first.')
   if (!draftMoved()) return toast('Drag the start spot or the end spot first, so there’s a move to save.')
   const follows = x => {      // starts exactly where an earlier move left it
     const was = M.standing(M.part(x.id), ui.step), end = M.endOf(x)
@@ -458,11 +489,11 @@ const spotBtn = (t, spot) => btn(t, () => { ui.mv = { id: ui.draft.ids[0], spot 
 function draftTools(T, ban) {
   const none = !ui.draft.ids.length, mode = (t, m) => btn(t, () => { ui.gizmo = m; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: none })
   T.append(spotBtn('1. Start spot', 'start'), spotBtn('2. End spot', 'end'), h('span', { style: 'width:14px' }), mode('Move', 'translate'), mode('Turn', 'rotate'), h('span', { style: 'width:14px' }), ...hideBtn(), btn('Cancel', cancelDraft), btn('Save move', saveMove, { className: 'go', disabled: none }))
-  ban(none ? (ui.draft.into != null ? `Click the part to move in step ${ui.step + 1}.` : 'Click the part that moves.') : ui.mv?.spot === 'end' ? 'Drag the part to where it ends up. The arrow points here, and the blue shape isn’t printed.' : 'Drag the part to where it starts. Then choose End spot, or save if the end is already right.')
+  ban(none ? (ui.draft.into != null ? `Check the objects to move in step ${ui.step + 1}, or click one here.` : 'Check the objects that move, or click one here.') : ui.mv?.spot === 'end' ? 'Drag the part to where it ends up. The arrow points here, and the blue shape isn’t printed.' : 'Drag the part to where it starts. Then choose End spot, or save if the end is already right.')
 }
 function draftPanel(R) {
-  const s = S.doc.steps[ui.step], d = ui.draft, x = drafted()[0], ks = M.kinds(), busyIds = d.into == null ? [] : S.doc.steps[d.into].parts.map(o => o.id).filter(id => d.extra || !d.ids.includes(id))
-  R.append(h('h2', {}, d.into == null ? 'New move' : d.extra ? `New step ${ui.step + 1}` : `Add a move to step ${ui.step + 1}`), d.extra ? h('p', { className: 'soft' }, `This part already moves in step ${d.into + 1}, so its next move gets its own step right after.`) : '', h('label', { className: 'f' }, h('span', {}, 'Part'), h('select', { onchange: e => e.target.value && draftPart(e.target.value) }, h('option', { value: '' }, 'Choose a part or group…'), M.units(S.doc.parts.map(p => p.id)).map(u => h('option', { value: u.ids[0], selected: u.ids.includes(x?.id) }, (u.group ? `${u.group.name} (${u.ids.length} parts)` : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`) + (u.ids.some(id => busyIds.includes(id)) ? ' (again, as the next step)' : ''))))))
+  const s = S.doc.steps[ui.step], d = ui.draft, x = drafted()[0], busyIds = d.into == null ? [] : S.doc.steps[d.into].parts.map(o => o.id).filter(id => d.extra || !d.ids.includes(id))
+  R.append(h('h2', {}, d.into == null ? 'New move' : d.extra ? `New step ${ui.step + 1}` : `Add a move to step ${ui.step + 1}`), d.extra ? h('p', { className: 'soft' }, `Something you checked already moves in step ${d.into + 1}, so this move gets its own step right after.`) : '', h('p', { className: 'soft', style: 'margin-bottom:6px' }, 'Check everything that moves. Checked objects move together.'), partList(d.ids, (ids, on) => setDraft(on ? [...d.ids, ...ids] : d.ids.filter(id => !ids.includes(id))), u => u.ids.some(id => busyIds.includes(id)) ? 'Again, as the next step' : ''))
   if (!x) return showList(R, M.stepState(ui.step))
   showList(R, M.stepState(ui.step))
   R.append(h('label', { className: 'f' }, h('span', {}, 'Instruction'), field(h('textarea', { value: s.note ?? '', placeholder: 'Leave empty for automatic text' }), v => { S.doc.steps[ui.step].note = v || null })),
@@ -527,24 +558,226 @@ function play(all) {
   run(all ? 0 : ui.step)
 }
 
+// ---------- the guide's own pages: words and images
+const onPaper = () => ui.tab === 'words' || ui.tab === 'pages'      // the paper preview takes the viewer's place
+const ownPage = id => S.doc.pages.find(p => p.id === id)
+const printed = () => S.doc.steps.map((s, i) => ({ s, i })).filter(o => o.s.parts.length || o.s.note || o.s.hardware.length)
+const places = () => [['cover', 'After the cover'], ['start', 'Before step 1'], ...printed().map(({ s, i }) => [s.id, `After step ${i + 1}`]), ['end', 'At the end']]
+
+// Words and pictures: the real pages are the workspace. Words are typed straight onto them; extra words and pictures are dragged around.
+const paper = () => $('pages').querySelector('iframe')?.contentDocument, itemOf = id => S.doc.items.find(x => x.id === id), elOf = id => paper()?.querySelector(`[data-item="${id}"]`)
+const layers = () => [...(paper()?.querySelectorAll('.layer') || [])], layerOf = on => layers().find(l => l.dataset.on === on)
+const picked = () => ui.pick?.kind === 'item' && itemOf(ui.pick.id)
+function toSheet(on) {
+  const f = $('pages').querySelector('iframe'), e = layerOf(on)?.closest('.page'); if (!e) return
+  const was = $('pages').scrollTop; $('pages').scrollTop = e.offsetTop * f.getBoundingClientRect().width / f.offsetWidth
+  ui.goto = $('pages').scrollTop === was ? null : $('pages').scrollTop
+}
+const firstOn = sheet => sheet?.querySelector('.layer').dataset.on
+/** The sheet that takes up most of the screen. */
+function inView() {
+  const f = $('pages').querySelector('iframe'), sheets = [...(paper()?.querySelectorAll('.page') || [])]; if (!sheets.length) return null
+  const k = f.getBoundingClientRect().width / f.offsetWidth, top = $('pages').getBoundingClientRect().top - f.getBoundingClientRect().top, end = top + $('pages').clientHeight
+  const shown = s => Math.min(end, (s.offsetTop + s.offsetHeight) * k) - Math.max(top, s.offsetTop * k)
+  return firstOn(sheets.reduce((a, b) => shown(b) > shown(a) + 1 ? b : a))
+}
+/** The page list follows along while scrolling. */
+let follow = 0
+$('pages').addEventListener('scroll', () => {
+  if (ui.tab !== 'words' || follow) return
+  follow = requestAnimationFrame(() => {
+    follow = 0; if (ui.tab !== 'words') return
+    if (ui.goto != null) { const same = Math.abs($('pages').scrollTop - ui.goto) < 2; ui.goto = null; if (same) return }      // got here by clicking the list
+    const on = inView(); if (!on) return
+    if (firstOn(layerOf(ui.on)?.closest('.page')) !== on) ui.on = null      // new things go on the page in view
+    for (const b of $('left').querySelectorAll('[data-sheet]')) { const yes = b.dataset.sheet === on; if (yes && !b.classList.contains('on')) b.scrollIntoView({ block: 'nearest' }); b.classList.toggle('on', yes) }
+  })
+})
+/** Where new things go: the area last clicked, or else the one in the middle of the screen. */
+function target() {
+  const f = $('pages').querySelector('iframe'), k = f.getBoundingClientRect().width / f.offsetWidth, box = $('pages').getBoundingClientRect(), mid = (box.top + box.height / 2 - f.getBoundingClientRect().top) / k
+  const seen = l => { const r = l.closest('.page').getBoundingClientRect(); return r.bottom > (box.top - f.getBoundingClientRect().top) / k && r.top < (box.bottom - f.getBoundingClientRect().top) / k }
+  const at = ui.on && layerOf(ui.on); if (at && seen(at)) return at
+  const far = l => { const r = l.getBoundingClientRect(); return Math.max(r.top - mid, mid - r.bottom, 0) }
+  return layers().sort((a, b) => far(a) - far(b))[0]
+}
+/** Shows the outline and handle on what is selected. */
+function mark() {
+  const d = paper(); if (!d) return
+  d.querySelectorAll('.size').forEach(e => e.remove()); d.querySelectorAll('.sel').forEach(e => e.classList.remove('sel'))
+  const e = picked() && elOf(ui.pick.id); if (e) { e.classList.add('sel'); const s = d.createElement('i'); s.className = 'size'; e.append(s) }
+}
+function choosePick(pick) { ui.pick = pick; mark(); renderLeft(); renderSide(); checkFit($('pages').querySelector('iframe')) }
+function drawItems() { for (const l of layers()) l.innerHTML = itemsHTML(l.dataset.on, 'edit'); mark(); checkFit($('pages').querySelector('iframe')) }
+const itemEdit = fn => { const was = snapNow(); fn(); pushUndo(was); changed(); drawItems(); renderLeft(); renderSide(); checkFit($('pages').querySelector('iframe')) }
+function typeIn(id) {
+  const t = elOf(id)?.querySelector('.tx'); if (!t) return
+  $('pages').querySelector('iframe').contentWindow.focus(); t.contentEditable = 'plaintext-only'; t.focus(); const s = paper().getSelection(); s.selectAllChildren(t); s.collapseToEnd()
+}
+function addText() {
+  const l = target(); if (!l) return
+  const n = S.doc.items.filter(x => x.on === l.dataset.on).length, x = M.newText(l.dataset.on, 0.25, 0.35 + n % 5 * 0.08, 0.5); ui.on = x.on
+  ui.pick = { kind: 'item', id: x.id }; itemEdit(() => S.doc.items.push(x)); typeIn(x.id)
+}
+function placePics(got, l) {
+  const on = l.dataset.on, w = l.offsetWidth, hh = l.offsetHeight; ui.on = on
+  itemEdit(() => { got.forEach((g, i) => { const k = Math.min(0.5, 0.6 * hh / g.ratio / w); S.doc.items.push({ id: g.id, on, kind: 'image', img: g.img, ratio: g.ratio, w: k, x: Math.min(1 - k, 0.25 + i * 0.05), y: Math.min(1 - k * w * g.ratio / hh, 0.2 + i * 0.05) }) }); ui.pick = { kind: 'item', id: got.at(-1).id } })
+}
+/** A blank page after the one in view, with room for a heading and text. */
+function addBlank(pics = []) {
+  const at = ui.tab === 'words' && layers().length ? [...target().closest('.page').querySelectorAll('.layer')].at(-1).dataset.on : 'end'
+  const p = M.newPage(at.startsWith('parts') ? 'start' : S.doc.pages.find(o => o.id === at)?.where || at); ui.on = ui.jump = p.id; ui.pick = { kind: 'page', id: p.id }; ui.tab = 'words'; ui.tool = null
+  edit(() => {
+    const k = S.doc.pages.findIndex(o => o.id === at); k < 0 ? S.doc.pages.unshift(p) : S.doc.pages.splice(k + 1, 0, p)
+    if (!pics.length) S.doc.items.push(M.newText(p.id, 0.07, 0.055, 0.86, { size: 34, bold: true }), M.newText(p.id, 0.07, 0.12, 0.86, { size: 17 }))
+    pics.forEach((g, i) => S.doc.items.push({ id: g.id, on: p.id, kind: 'image', img: g.img, ratio: g.ratio, w: Math.min(0.5, 0.35 / g.ratio), x: 0.07 + i % 5 * 0.05, y: 0.06 + i % 5 * 0.12 }))
+  })
+}
+const removePick = () => { const x = picked(); if (x) { ui.pick = null; itemEdit(() => { S.doc.items = S.doc.items.filter(o => o.id !== x.id) }) } }
+/** What typing on the page changes. */
+function setWords(key, v) {
+  const [k, id] = key.split(':'), s = id && S.doc.steps.find(s => s.id === id)
+  if (k === 'title') { S.doc.title = v; $('title').value = v; document.title = v || 'Assembly Guide'; paper().querySelectorAll('.num span:first-child').forEach(e => { e.textContent = v || 'Assembly guide' }) }
+  else if (k === 'intro' || k === 'by') S.doc[k] = v
+  else if (k === 'item') itemOf(id).text = v
+  else if (s) s[k] = v
+}
+const keyOf = e => { const t = e.target.closest?.('[data-edit]'), i = e.target.closest?.('.tx'); return t ? t.dataset.edit : i ? 'item:' + i.parentNode.dataset.item : null }
+function wire(f) {
+  const d = f.contentDocument; let drag = null
+  d.addEventListener('focusin', e => { const key = keyOf(e); if (!key) return; pending = snapNow(); const [k, id] = key.split(':'); ui.on = e.target.closest('.layer')?.dataset.on || id || 'cover'; choosePick(k === 'item' ? { kind: 'item', id } : { kind: 'text', key }) })
+  d.addEventListener('focusout', e => { if (e.target.classList?.contains('tx')) { e.target.contentEditable = 'false'; renderLeft() } })
+  d.addEventListener('input', e => {
+    const key = keyOf(e); if (!key) return
+    const v = e.target.innerText.replace(/\n$/, ''); if (!v.trim()) e.target.textContent = ''
+    if (pending) { pushUndo(pending); pending = null } setWords(key, v.trim() ? v : ''); changed(); $('undo').disabled = false; checkFit(f)
+  })
+  d.addEventListener('pointerdown', e => {
+    if (e.button) return
+    const it = e.target.closest('.it'), x = it && itemOf(it.dataset.item)
+    if (!x) {
+      if (e.target.closest('[data-edit]')) return
+      d.activeElement?.blur(); const s = e.target.closest('.page'); if (!s) return
+      ui.on = nearest(s, e.clientX, e.clientY).dataset.on; return choosePick(ownPage(ui.on) ? { kind: 'page', id: ui.on } : null)
+    }
+    const size = !!e.target.closest('.size'); if (!size && it.contains(d.activeElement)) return      // typing in it
+    e.preventDefault(); f.contentWindow.focus(); d.activeElement?.blur(); it.setPointerCapture(e.pointerId)
+    drag = { x: e.clientX, y: e.clientY, it, item: x, from: { ...x }, was: snapNow(), size, moved: false }
+    ui.on = x.on; if (picked() !== x) choosePick({ kind: 'item', id: x.id })
+  })
+  d.addEventListener('pointermove', e => {
+    if (!drag) return
+    const { it, item: x, from } = drag, l = it.parentNode, dx = e.clientX - drag.x, dy = e.clientY - drag.y
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return
+    drag.moved = true; d.body.classList.add('moving'); it.closest('.page').classList.add('top')
+    if (drag.size) x.w = Math.max(24, Math.min(d.body.clientWidth - l.offsetLeft - from.x * l.offsetWidth, from.w * l.offsetWidth + dx)) / l.offsetWidth
+    else { x.x = from.x + dx / l.offsetWidth; x.y = from.y + dy / l.offsetHeight }
+    it.style.left = x.x * 100 + '%'; it.style.top = x.y * 100 + '%'; it.style.width = x.w * 100 + '%'
+  })
+  const done = e => {
+    if (!drag) return
+    const g = drag; drag = null; d.body.classList.remove('moving'); d.querySelectorAll('.top').forEach(s => s.classList.remove('top'))
+    if (!g.moved) { if (e.type === 'pointerup' && g.item.kind === 'text' && !g.size) typeIn(g.item.id); return }
+    if (e.type === 'pointercancel') { Object.assign(g.item, g.from); return drawItems() }
+    if (!g.size) settleItem(g.it, g.item)
+    ui.on = g.item.on; pushUndo(g.was); changed(); drawItems(); renderLeft(); renderSide(); checkFit(f)
+  }
+  d.addEventListener('pointerup', done); d.addEventListener('pointercancel', done)
+  d.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && !native) return shortcuts(e)
+    const typing = keyOf({ target: d.activeElement })
+    if (e.key === 'Escape') { d.activeElement?.blur(); if (!typing) choosePick(null) }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !typing && picked()) { e.preventDefault(); removePick() }
+  })
+}
+/** The area of a sheet at a point: with several steps on a sheet, the step it is over. */
+function nearest(sheet, x, y) {
+  const far = l => { const r = l.getBoundingClientRect(); return Math.hypot(Math.max(r.left - x, x - r.right, 0), Math.max(r.top - y, y - r.bottom, 0)) }
+  return [...sheet.querySelectorAll('.layer')].sort((a, b) => far(a) - far(b))[0]
+}
+/** After a drag: belongs to whatever sheet or step it was dropped on, and stays on the paper. */
+function settleItem(el, x) {
+  const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, off = s => { const q = s.getBoundingClientRect(); return Math.max(q.top - cy, cy - q.bottom, 0) }
+  const sheet = [...paper().querySelectorAll('.page')].sort((a, b) => off(a) - off(b))[0], s = sheet.getBoundingClientRect(), q = nearest(sheet, cx, cy), l = q.getBoundingClientRect(), w = Math.min(r.width, s.width)
+  const px = Math.max(s.left, Math.min(s.right - w, r.left)), py = Math.max(s.top, Math.min(Math.max(s.top, s.bottom - r.height), r.top))
+  x.on = q.dataset.on; x.x = (px - l.left) / l.width; x.y = (py - l.top) / l.height; x.w = w / l.width
+}
+const isPic = f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|heic|svg)$/i.test(f.name)
+async function readPic(f) {      // big photos are brought down to what a printed page can show
+  const i = new Image(), url = URL.createObjectURL(f); i.src = url
+  try {
+    await i.decode(); if (!i.width || !i.height) throw 0
+    const k = Math.min(1, 2000 / Math.max(i.width, i.height)), w = Math.max(1, Math.round(i.width * k)), hh = Math.max(1, Math.round(i.height * k)), c = h('canvas', { width: w, height: hh }), x = c.getContext('2d', { willReadFrequently: true })
+    x.drawImage(i, 0, 0, w, hh); const d = x.getImageData(0, 0, w, hh).data; let clear = false; for (let n = 3; n < d.length; n += 4) if (d[n] < 250) { clear = true; break }
+    const name = M.uid() + (clear ? '.png' : '.jpg'); M.images.set(name, clear ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.9)); return { id: M.uid(), img: name, ratio: hh / w }
+  } finally { URL.revokeObjectURL(url) }
+}
+async function addImages(files, at) {
+  if (!S.doc.parts.length) return toast('Add your 3D parts first. Then pictures can go on the pages.')
+  leaveDraft()
+  await busy('Adding images…', async () => {
+    const got = [], bad = []; for (const f of files) try { got.push(await readPic(f)) } catch { bad.push(f.name) }
+    if (bad.length) toast(`Couldn’t read ${bad.join(', ')}. Try a JPG or PNG.`, 7000)
+    if (!got.length) return
+    ui.tab === 'words' && layers().length ? placePics(got, at || target()) : addBlank(got)
+  })
+}
+const SIZES_T = [[0.7, 'Small'], [1, 'Normal'], [1.25, 'Large'], [1.6, 'Extra large']], SIDES = [['left', 'Left'], ['center', 'Centre'], ['right', 'Right']]
+function wordsPanel(R) {
+  const x = picked(), p = ui.pick?.kind === 'page' && ownPage(ui.pick.id), [key, id] = ui.pick?.kind === 'text' ? ui.pick.key.split(':') : []
+  const drop = (label, value, opts, set) => h('label', { className: 'f' }, h('span', {}, label), h('select', { onchange: e => set(e.target.value) }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))))
+  const tick = (label, on, set) => h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: on, onchange: e => set(e.target.checked) }), label)
+  if (x) {
+    const now = () => itemOf(x.id), live = () => { const e = elOf(x.id); if (e) { const n = now(); e.style.fontSize = n.size + 'px'; e.style.color = n.color; checkFit($('pages').querySelector('iframe')) } }
+    if (x.kind === 'image') R.append(h('h2', {}, 'Picture'), h('img', { className: 'shot', src: M.images.get(x.img) || '', alt: '' }), h('p', { className: 'soft' }, 'Drag it anywhere, even onto another page. Drag the blue dot to resize.'))
+    else R.append(h('h2', {}, 'Text'), h('label', { className: 'f' }, h('span', {}, 'Size'), field(h('input', { type: 'number', min: 8, max: 120, value: x.size }), v => { if (v >= 6 && v <= 200) now().size = +v }, live)),
+      drop('Line up', x.align, SIDES, v => itemEdit(() => { now().align = v })), h('label', { className: 'f' }, h('span', {}, 'Colour'), field(h('input', { type: 'color', value: x.color }), v => { now().color = v }, live)), tick('Bold', x.bold, v => itemEdit(() => { now().bold = v })),
+      h('p', { className: 'soft' }, 'Click the words to type. Drag them to move, or drag the blue dot to change the width.'))
+    return R.append(btn('Delete', removePick))
+  }
+  if (key === 'title' || key === 'note') {
+    const st = () => S.doc.styles[key] ||= {}, now = st(), s = id && S.doc.steps.find(s => s.id === id), set = fn => { const was = snapNow(); fn(st()); pushUndo(was); changed(); paint() }
+    const paint = () => { paper().documentElement.style.cssText = styleVars(); checkFit($('pages').querySelector('iframe')) }
+    R.append(h('h2', {}, key === 'title' ? 'Title' : 'Instruction'), h('p', { className: 'soft' }, key === 'title' ? 'Type on the page to change it.' : 'Type on the page to change it. The look below is shared by every step.'),
+      drop('Size', now.size ?? 1, SIZES_T, v => set(o => { o.size = +v })), drop('Line up', now.align || 'left', SIDES, v => set(o => { o.align = v })), h('label', { className: 'f' }, h('span', {}, 'Colour'), field(h('input', { type: 'color', value: now.color || '#1a1a1a' }), v => { st().color = v }, paint)), tick('Bold', key === 'title' ? now.bold !== false : !!now.bold, v => set(o => { o.bold = v })))
+    if (s) R.append(h('div', { className: 'row wrap' }, !s.tip && btn('Add a tip', () => { const n = paper().querySelector(`[data-edit="note:${id}"]`), t = paper().createElement('p'); t.className = 'tip'; t.contentEditable = 'plaintext-only'; t.dataset.edit = 'tip:' + id; t.dataset.ph = 'Type a tip'; n.after(t); $('pages').querySelector('iframe').contentWindow.focus(); t.focus() }), s.note != null && btn('Use automatic text', () => { ui.jump = id; edit(() => { S.doc.steps.find(s => s.id === id).note = null }) })))
+    return
+  }
+  if (p) return R.append(h('h2', {}, 'Blank page'), choose('Where it goes', places().some(([v]) => v === p.where) ? p.where : 'end', places(), v => { ownPage(p.id).where = v; ui.jump = p.id }),
+    h('div', { className: 'row wrap' }, btn('Add text', addText), btn('Add picture', () => $('picfile').click()), btn('Delete page', () => { ui.pick = null; edit(() => { S.doc.pages = S.doc.pages.filter(o => o.id !== p.id); S.doc.items = S.doc.items.filter(o => o.on !== p.id) }) })))
+  R.append(h('h2', {}, key ? { intro: 'Introduction', by: 'Made by', tip: 'Tip' }[key] : 'Words & pictures'), h('p', {}, key ? 'Type on the page to change it. Clear it to leave it out.' : 'Click the title or any instruction on the page and type.'))
+  if (!key) R.append(h('p', {}, 'Use Add text and Add picture to put something extra on a page, then drag it where you want it. You can also drop pictures onto a page.'))
+}
+
 // ---------- pages
-let job = 0, made = null
+const EDIT = `*{-webkit-user-select:none;user-select:none}[contenteditable]:not([contenteditable=false]){-webkit-user-select:text;user-select:text;cursor:text}
+h1{display:block!important;overflow:visible!important}[data-edit],.tx{border-radius:3px;min-height:1.3em;outline-offset:4px}footer b{min-width:90px}[data-edit]:hover,.it:hover{outline:1.5px dashed #3d7fd9}[data-edit]:focus,.it.sel{outline:2px solid #3d7fd9!important}.tx{outline:0!important}
+[data-edit]:empty::before,.tx:empty::before{content:attr(data-ph);color:#8a8a8a}.it{cursor:move;touch-action:none;outline-offset:4px}.it img{pointer-events:none}.size{position:absolute;right:-11px;bottom:-11px;width:16px;height:16px;border-radius:50%;background:#3d7fd9;border:2px solid #fff;box-shadow:0 1px 4px #0006;cursor:nwse-resize}.te .size{cursor:ew-resize}
+.page{overflow:clip!important}.moving .page{overflow:visible!important}.top{z-index:9}`
 async function paginate() {
-  const my = ++job; clearTimeout(ui.pt)
+  const my = ++job, words = ui.tab === 'words'; clearTimeout(ui.pt)
   $('busy').hidden = false; say('Drawing pages…')
   try {
-    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`)); if (my !== job) return
+    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`), words ? 'edit' : 'view'); if (my !== job) return
     made = r
-    const f = h('iframe', { title: 'Pages' }); f.srcdoc = r.html.replace('</style>', '.page{margin-bottom:22px}html,body{background:#1b1b1d!important}</style>')
+    const f = h('iframe', { title: 'Pages' }); f.srcdoc = r.html.replace('</style>', '.page{margin-bottom:22px}html,body{background:#1b1b1d!important}' + (words ? EDIT : '') + '</style>')
     f.style.width = r.w + 'px'; f.style.height = r.count * (r.h + 22) + 'px'
-    $('pages').replaceChildren(h('div', { className: 'sheet' }, f)); fitPages()
+    $('pages').replaceChildren(h('div', { className: 'sheet' }, f)); fitPages(); if (words) renderLeft()
     f.onload = () => {
-      const long = [...f.contentDocument.querySelectorAll('article')].filter(a => a.scrollHeight > a.clientHeight + 2 || a.querySelector('.text').getBoundingClientRect().bottom > a.getBoundingClientRect().bottom + 2).map(a => a.dataset.step)
-      $('left').querySelector('.warn')?.remove()
-      if (long.length) $('left').prepend(h('div', { className: 'warn' }, `The text is too long for the space in step ${long.join(', ')}. Shorten it or put fewer steps on each page.`))
+      if (words) { wire(f); mark(); if (ui.jump) { toSheet(ui.jump); ui.jump = null } renderLeft(); renderSide() }
+      checkFit(f)
+      const over = e => { if (hasFiles(e)) e.preventDefault() }; f.contentDocument.addEventListener('dragover', over)
+      f.contentDocument.addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); depth = 0; document.body.classList.remove('drag'); const s = words && e.target.closest?.('.page'); if (s) { ui.on = nearest(s, e.clientX, e.clientY).dataset.on } openFiles(e.dataTransfer.files) } })
       window.pagesReady = my
     }
   } catch (e) { console.error(e); toast(e.message) } finally { if (my === job) $('busy').hidden = true }
+}
+function checkFit(f) {
+  const doc = f.contentDocument, long = [...doc.querySelectorAll('article')].filter(a => a.scrollHeight > a.clientHeight + 2 || a.querySelector('.text').getBoundingClientRect().bottom > a.getBoundingClientRect().bottom + 2).map(a => a.dataset.step)
+  const off = [...doc.querySelectorAll('.it')].filter(e => e.getBoundingClientRect().bottom > e.closest('.page').getBoundingClientRect().bottom + 2).map(e => [...doc.querySelectorAll('.page')].indexOf(e.closest('.page')) + 1), L = $('left')
+  L.querySelectorAll('.warn').forEach(w => w.remove())
+  if (off.length) L.prepend(h('div', { className: 'warn' }, `Something runs off the bottom of page ${[...new Set(off)].join(', ')}. Move it up or make it smaller.`))
+  if (long.length) L.prepend(h('div', { className: 'warn' }, `The text is too long for the space in step ${long.join(', ')}. Shorten it or put fewer steps on each page.`))
 }
 function fitPages() {
   const s = $('pages').firstElementChild; if (!s || !made) return
@@ -555,7 +788,7 @@ async function exportPDF() {
   if (!S.doc.parts.length) return
   if (!S.doc.steps.some(s => s.parts.length)) { toast('Save some moves or make steps first, then export.'); return setTab('steps') }
   await busy('Making your PDF…', async () => {
-    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`)); say('Making your PDF…')
+    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`), 'final'); say('Making your PDF…')
     if (native) { const ok = await native.postMessage({ op: 'pdf', html: r.html, count: r.count, w: r.w, h: r.h, name: fileName() + '.pdf' }); if (ok) toast('PDF saved.') }
     else { const f = h('iframe', { style: 'position:fixed;width:0;height:0;border:0' }); f.srcdoc = r.html; f.onload = () => f.contentWindow.print(); document.body.append(f) }
   })
@@ -588,7 +821,7 @@ addEventListener('resize', layout); layout()
 // ---------- wiring
 function setTab(t) { ui.tab = t; ui.tool = null; ui.faces = []; ui.joined = null; ui.t = 1; ui.playing++; job++; render() }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab))
-field($('title'), v => { S.doc.title = v }, () => { if (ui.tab === 'pages') { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) } })
+field($('title'), v => { S.doc.title = v }, () => { if (onPaper()) { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) } })
 $('undo').onclick = undo; $('redo').onclick = redo; $('save').onclick = save; $('pdf').onclick = exportPDF
 $('open').onclick = $('choose').onclick = () => $('file').click(); $('sample').onclick = sample
 $('file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) openFiles(f) }
@@ -596,21 +829,24 @@ $('logofile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return
   try { const i = new Image(); i.src = URL.createObjectURL(f); await i.decode(); const k = Math.min(1, 600 / Math.max(i.width, i.height)), c = h('canvas', { width: i.width * k, height: i.height * k }); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); edit(() => { S.doc.logo = c.toDataURL('image/png') }) } catch { toast("That picture couldn't be read.") }
 }
+$('picfile').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addImages(f) }
 let depth = 0
 const hasFiles = e => e.dataTransfer?.types.includes('Files')
 addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; document.body.classList.add('drag') } })
 addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { depth = 0; document.body.classList.remove('drag') } })
 addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault() })
 addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); depth = 0; document.body.classList.remove('drag'); openFiles(e.dataTransfer.files) } })
+function shortcuts(e) { const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo() } else if (k === 's') { e.preventDefault(); save() } else if (k === 'o') { e.preventDefault(); $('file').click() } }
 addEventListener('keydown', e => {
   const cmd = e.metaKey || e.ctrlKey, typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)
-  if (cmd && !native) { const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo() } else if (k === 's') { e.preventDefault(); save() } else if (k === 'o') { e.preventDefault(); $('file').click() } }
+  if (cmd && !native) shortcuts(e)
   if (cmd || typing) return
   if (e.key === 'Escape') { if (ui.draft) return cancelDraft(); ui.tool = null; ui.faces = []; ui.joined = null; ui.sel = []; render() }
   if (ui.tab === 'steps' && !ui.draft && S.doc.steps.length) {
     if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); toggle() }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); go(e.key === 'ArrowLeft' ? -1 : 1) }
   }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && ui.tab === 'words' && picked()) { e.preventDefault(); removePick() }
   if ((e.key === 'Backspace' || e.key === 'Delete') && ui.tab === 'arrange' && ui.sel.length) { e.preventDefault(); del() }
 })
 function fresh() { if (S.doc.parts.length && !confirm('Start a new guide? Save this one first if you want to keep it.')) return; load(M.blank(), []); ui.tab = 'arrange'; render() }
@@ -618,7 +854,7 @@ window.app = { newMove, saveMove,  undo, redo, save, open: () => $('file').click
 
 async function openPending() {      // a project double-clicked in Finder
   const r = await fetch('pending/project').catch(() => null); if (!r?.ok) return false
-  await busy('Opening…', async () => { const x = F.unpack(await r.arrayBuffer()); load(x.doc, x.geos) }); return true
+  await busy('Opening…', async () => { const x = F.unpack(await r.arrayBuffer()); load(x.doc, x.geos, x.images) }); return true
 }
 if (!/Mac/.test(navigator.platform)) for (const b of document.querySelectorAll('[title*="⌘"]')) b.title = b.title.replace('⇧⌘Z', 'Ctrl+Y').replace('⌘', 'Ctrl+')
 render(); $('undo').disabled = $('redo').disabled = true
@@ -629,7 +865,7 @@ if (native) (async () => {
     if (!a?.ok) return
     const x = F.unpack(await a.arrayBuffer()), j = b?.ok ? await b.json() : null
     if (S.doc.parts.length) return
-    const newer = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) ? j.doc : x.doc
-    if (newer.parts.length) load(newer, x.geos)
+    const newer = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) && M.imagesIn(j.doc).every(n => x.images.has(n)) ? j.doc : x.doc
+    if (newer.parts.length) load(newer, x.geos, x.images)
   } catch (e) { console.error(e) }
 })()

@@ -33,7 +33,7 @@ srv.listen(0, async () => {
     // timeline moves the group together
     const chip = await p.locator('.chip').nth(2).boundingBox(); await drag([chip.x + 40, chip.y + 10], -120, 0); assert.deepEqual(await ev(() => app.S.doc.steps.map(s => s.parts.length)), [1, 4]); await p.click('#undo')
     // new move by hand with the group, hiding inside it
-    await p.click('#time >> text=New move'); await wait(120); await p.selectOption('#right select', { label: 'Lid set (3 parts)' }); await wait(120); assert.equal(await ev(() => app.S.doc.steps[3].parts.length), 3)
+    await p.click('#time >> text=New move'); await wait(120); await p.click('#right .parts >> text=Lid set'); await wait(120); assert.equal(await ev(() => app.S.doc.steps[3].parts.length), 3)
     await p.click('#tools >> text=End spot'); await wait(120); const c3 = await at(await ev(() => { const s = app.S.doc.steps[3].parts.map(x => app.M.endOf(x).pos); return [0, 1, 2].map(k => s.reduce((n, v) => n + v[k], 0) / 3) })); await drag([c3[0], c3[1] - 76], 0, -40)
     await p.evaluate(() => { document.querySelector('.show').open = true }); await p.click('#right >> text=Hide all'); await wait(100); await shot('g4-draft'); await p.click('#tools >> text=Save move'); await wait(150)
     assert.deepEqual(await ev(() => [app.S.doc.steps.length, app.M.stepState(3).before.length, app.M.stepState(3).moves.filter(m => m.arrow).length, app.M.autoNote(3)]), [4, 0, 1, 'Move Lid set in the direction of the arrow.'])

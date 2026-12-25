@@ -44,12 +44,12 @@ srv.listen(0, async () => {
     let g1 = await at(l0); await drag([g1[0], g1[1] - 76], 0, -70); await shot('t5-start'); await p.click('#tools >> text=Save move'); await wait(200)
     assert.deepEqual(await p.evaluate(() => [app.S.doc.steps.length, app.M.stepState(0).before.length, !!app.M.stepState(0).moves[0].arrow]), [1, 4, true]); assert.deepEqual(await L(), l0)
     // the same part moves again: this time only its end is dragged
-    await p.click('#time >> text=New move'); await wait(150); await p.selectOption('#right select', { index: 3 }); await p.click('#tools >> text=End spot'); await wait(150); g1 = await at(l0); await drag([g1[0], g1[1] - 76], 0, -50); await p.click('#tools >> text=Save move'); await wait(200); await shot('t6-two')
+    await p.click('#time >> text=New move'); await wait(150); await p.click('#right .parts .item:nth-child(3)'); await p.click('#tools >> text=End spot'); await wait(150); g1 = await at(l0); await drag([g1[0], g1[1] - 76], 0, -50); await p.click('#tools >> text=Save move'); await wait(200); await shot('t6-two')
     const two = await p.evaluate(() => { const { M, S } = app, id = S.doc.parts[2].id, m = M.stepState(1).moves[0]; return { ends: [M.endOf(S.doc.steps[0].parts[0]).pos[2], S.doc.parts[2].pos[2]], start: m.p.pos[2] + m.off.z, chips: document.querySelectorAll('.chip').length, rows: document.querySelectorAll('.line').length } })
     assert(Math.abs(two.ends[0] - l0[2]) < 0.01 && two.ends[1] > l0[2] + 3 && Math.abs(two.start - l0[2]) < 0.01 && two.chips === 2 && two.rows === 2, JSON.stringify(two))
     // undo takes back the whole saved move; cancel leaves no trace
     await p.click('#undo'); assert.equal(await p.evaluate(() => app.S.doc.steps.length), 1); assert.deepEqual(await L(), l0); await p.click('#redo')
-    const j = await p.evaluate(() => JSON.stringify(app.S.doc)); await p.click('#time >> text=New move'); await p.selectOption('#right select', { index: 1 }); await p.click('#tools >> text=Cancel'); assert.equal(await p.evaluate(() => JSON.stringify(app.S.doc)), j)
+    const j = await p.evaluate(() => JSON.stringify(app.S.doc)); await p.click('#time >> text=New move'); await p.click('#right .parts .item:nth-child(1)'); await p.click('#tools >> text=Cancel'); assert.equal(await p.evaluate(() => JSON.stringify(app.S.doc)), j)
     // deleting the second move puts the part back at the end of the first
     await p.click('#left .step:nth-of-type(2)'); await p.click('#right >> text=Delete'); assert.deepEqual(await L(), l0)
     fs.writeFileSync(path.join(out, 'spot.jpg'), Buffer.from((await p.evaluate(() => app.V.shotStep(0, 470, 404))).split(',')[1], 'base64'))

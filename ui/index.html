@@ -4,7 +4,7 @@
 <body>
 <header id="bar">
   <input id="title" aria-label="Guide title" placeholder="Name your guide" autocomplete="off">
-  <nav id="tabs"><button data-tab="arrange">Put together</button><button data-tab="steps">Steps</button><button data-tab="pages">Pages</button></nav>
+  <nav id="tabs"><button data-tab="arrange">Put together</button><button data-tab="steps">Steps</button><button data-tab="words">Words &amp; pictures</button><button data-tab="pages">Pages</button></nav>
   <div class="row"><button id="undo" title="Undo (⌘Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button><button id="open">Open</button><button id="save">Save</button><button id="pdf" class="go">Export PDF</button></div>
 </header>
 <main id="app">
@@ -19,5 +19,5 @@
 <div id="empty"><div><h1>Turn your 3D prints into a step-by-step PDF</h1><p>Drop your 3MF, STL or STEP files anywhere in this window. For several STLs, drop them all at once.</p>
   <div class="row"><button id="choose" class="go">Choose files</button><button id="sample">Try the sample box</button></div></div></div>
 <div id="busy" hidden role="status"><p></p></div><div id="toast" role="status"></div>
-<input type="file" id="file" multiple hidden accept=".3mf,.stl,.step,.stp,.asmguide"><input type="file" id="logofile" hidden accept="image/*">
+<input type="file" id="file" multiple hidden accept=".3mf,.stl,.step,.stp,.asmguide"><input type="file" id="picfile" multiple hidden accept="image/*"><input type="file" id="logofile" hidden accept="image/*">
 <script src="app.js"></script></body></html>
