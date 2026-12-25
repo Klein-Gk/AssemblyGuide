@@ -11,10 +11,11 @@ srv.listen(0, async () => {
   const idle = () => p.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 180000 })
   try {
     await p.goto(`http://localhost:${srv.address().port}/`); await shot('0-empty')
-    await p.click('#sample'); await wait(300); await shot('1-arrange')
+    await p.click('#homenew'); await p.evaluate(() => app.sample()); await wait(300); await shot('1-arrange')
     await p.click('#left .item:nth-of-type(3)'); await wait(200); await shot('2-selected')
     await p.keyboard.press('Escape')
-    await p.click('text=Make steps'); await wait(200); await idle(); await wait(200)
+    assert.equal(await p.locator('text=/make steps/i').count(), 0); await p.click('[data-tab=steps]'); assert.deepEqual(await p.locator('#right button').allTextContents(), ['New move']); await shot('2-nosteps')
+    await p.click('#gohome'); await p.click('.proj:has-text("4 steps") .openp'); await wait(300); await idle(); await wait(200)
     const order = await p.evaluate(() => app.S.doc.steps.map(s => s.parts.map(x => app.M.part(x.id).name).join('+')))
     assert.deepEqual(order, ['Box', 'Divider', 'Lid', 'Pin+Pin'])
     assert.deepEqual(await p.evaluate(() => app.S.doc.steps.flatMap((_, i) => app.M.stepState(i).moves.map(m => m.dir))), ['up', 'up', 'up', 'up'])
@@ -45,7 +46,7 @@ srv.listen(0, async () => {
       await shot(`m${i}-arrange`)
       console.log(path.basename(f), t1 + 'ms', JSON.stringify(info))
       if (!info.n) continue
-      const t2 = Date.now(); await p.click('#tools .go'); await wait(100); await idle(); await wait(200); const steps = await p.evaluate(() => app.S.doc.steps.map((s, i) => s.parts.map(x => app.M.part(x.id).name).join('+') + ':' + app.M.stepState(i).moves.map(m => m.dir)))
+      const t2 = Date.now(); await p.evaluate(() => { app.S.doc.steps = app.M.kinds().map(k => app.M.newStep(k.parts.map(q => q.id))) }); await p.click('[data-tab=steps]'); await wait(100); await idle(); await wait(200); const steps = await p.evaluate(() => app.S.doc.steps.map((s, i) => s.parts.map(x => app.M.part(x.id).name).join('+') + ':' + app.M.stepState(i).moves.map(m => m.dir)))
       console.log('  steps', Date.now() - t2 + 'ms', JSON.stringify(steps).slice(0, 400)); await p.click('#left .step:last-of-type'); await wait(300); await shot(`m${i}-step`)
     }
   } catch (e) { console.error('FAILED', e); await shot('failed'); process.exitCode = 1 }

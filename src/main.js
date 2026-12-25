@@ -11,7 +11,7 @@ const h = (tag, props = {}, ...kids) => {
   for (const k in props) k.startsWith('on') ? e.addEventListener(k.slice(2), props[k]) : k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k])
   e.append(...kids.flat().filter(k => k != null && k !== false)); return e
 }
-const ui = { tab: 'arrange', step: 0, sel: [], tool: null, faces: [], joined: null, gizmo: 'translate', snap: true, t: 1, frame: null, mv: null, playing: 0, draft: null, look: null, pick: null, on: null }
+const ui = { tab: 'arrange', step: 0, sel: [], tool: null, faces: [], joined: null, gizmo: 'translate', snap: true, t: 1, frame: null, mv: null, playing: 0, draft: null, look: null, pick: null, on: null, home: true }
 const canvas = $('view'), over = $('over')
 V.start(canvas)
 
@@ -43,22 +43,35 @@ function field(el, set, after = () => {}) {
   return el
 }
 
-let autoT, savedGeo = ''
+// Every project saves itself. <id>.asmguide holds everything; <id>.json, written on each change, holds the newest state without the heavy parts.
+const mem = new Map()      // tests in a plain browser: nothing is written to disk
+const store = native ? {
+  list: async () => (await native.postMessage({ op: 'projects' })).filter(id => id !== 'folders'), remove: id => native.postMessage({ op: 'remove', id }),
+  read: async (id, ext) => { const r = await fetch(`projects/${id}.${ext}?${Date.now()}`, { cache: 'no-store' }).catch(() => null); return r?.ok ? r.arrayBuffer() : null },
+  write: async (id, ext, u8) => native.postMessage({ op: 'autosave', file: `${id}.${ext}`, b64: await b64(u8) })
+} : {
+  list: async () => [...mem.keys()].filter(k => k.endsWith('.json')).map(k => k.slice(0, -5)).filter(id => id !== 'folders'), remove: async id => { mem.delete(id + '.json'); mem.delete(id + '.asmguide') },
+  read: async (id, ext) => mem.get(`${id}.${ext}`)?.slice().buffer || null, write: async (id, ext, u8) => { mem.set(`${id}.${ext}`, u8) }
+}
+const readJSON = async id => { const b = await store.read(id, 'json'); return b && JSON.parse(new TextDecoder().decode(b)) }
+let proj = null, autoT, savedGeo = '', pic = null, picKey = '', writing = Promise.resolve()
 const geoKey = () => [...S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)), ...M.imagesIn(S.doc)].sort().join()
 function pack() {
   const ids = new Set(S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)))
   return F.pack(snapNow(), [...ids].map(id => [id, M.geos.get(id).pos]), [...new Set(M.imagesIn(S.doc))].filter(n => M.images.has(n)).map(n => [n, M.images.get(n)]))
 }
 const b64 = u8 => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = bad; r.readAsDataURL(new Blob([u8])) })
-function autosave() { if (native) { clearTimeout(autoT); autoT = setTimeout(flush, 1500) } }
-async function flush() {
-  clearTimeout(autoT); if (!native || !dirty) return
-  dirty = false
-  try {
-    const k = geoKey()      // geometry and pictures are heavy, so they are only written when they changed
-    if (k !== savedGeo) { await native.postMessage({ op: 'autosave', file: 'session.asmguide', b64: await b64(pack()) }); savedGeo = k }
-    await native.postMessage({ op: 'autosave', file: 'session.json', b64: await b64(new TextEncoder().encode(JSON.stringify({ k, doc: S.doc }))) })
-  } catch (e) { dirty = true; console.error(e) }
+function autosave() { clearTimeout(autoT); autoT = setTimeout(flush, 1500) }
+/** Writes the open project. Everything is captured before the first wait, so switching projects right after is safe. */
+function flush() {
+  clearTimeout(autoT); if (!dirty || (!proj && !S.doc.parts.length)) return writing
+  dirty = false; const first = !proj, id = proj ||= M.uid(), k = geoKey(), whole = k !== savedGeo ? pack() : null, look = JSON.stringify([S.doc.parts, S.doc.look])      // geometry and pictures are heavy, so they are only written when they changed
+  if (look !== picKey) { picKey = look; try { pic = S.doc.parts.length ? V.shotAll(184, 140) : null } catch (e) { pic = null; console.error(e) } draw() }
+  const small = new TextEncoder().encode(JSON.stringify({ k, at: Date.now(), pic, doc: S.doc })); savedGeo = k
+  return writing = writing.then(async () => {
+    try { if (whole) await store.write(id, 'asmguide', whole); await store.write(id, 'json', small); if (first && lib.folders.some(f => f.id === into)) { lib.in[id] = into; await keepLib() } }
+    catch (e) { console.error(e); if (proj === id) { dirty = true; savedGeo = '' } toast('This project couldn’t be saved. Is the disk full?', 8000) }
+  })
 }
 window.flushSave = flush
 async function saveFile(name, u8, type) {
@@ -66,16 +79,17 @@ async function saveFile(name, u8, type) {
   const a = h('a', { href: URL.createObjectURL(new Blob([u8], { type })), download: name }); a.click(); return true
 }
 const fileName = () => (S.doc.title || 'Assembly guide').replace(/[<>:"/\\|?*]/g, '-')
-async function save() { document.activeElement?.blur?.(); leaveDraft(); const path = await busy('Saving…', () => saveFile(fileName() + '.asmguide', pack(), 'application/zip')); if (path) toast('Project saved.') }
+async function save() { if (!S.doc.parts.length) return; document.activeElement?.blur?.(); leaveDraft(); const path = await busy('Saving…', () => saveFile(fileName() + '.asmguide', pack(), 'application/zip')); if (path) toast('Project file saved.') }
 
 function load(doc, geos, images = []) {
+  const have = new Map(geos); if (doc.parts.some(p => p.meshes.some(m => !have.has(m.geo)))) throw new Error('That project is missing some of its parts.')
+  clearTimeout(autoT); ui.playing++; job++; ui.draft = null; $('busy').hidden = true
   M.images.clear(); for (const [n, url] of images) M.images.set(n, url)
   M.geos.clear(); V.forget(); gizmo.detach()
   for (const [id, pos] of geos) M.addGeo(id, pos)
-  if (doc.parts.some(p => p.meshes.some(m => !M.geos.has(m.geo)))) throw new Error('That project is missing some of its parts.')
   S.doc = { ...M.blank(), ...doc }; past.length = future.length = 0
   Object.assign(ui, { sel: [], step: 0, faces: [], tool: null, joined: null, frame: null, pick: null, on: null, tab: S.doc.steps.length ? 'steps' : 'arrange' }); thumbs.clear()
-  changed(); render()
+  dirty = false; $('title').value = S.doc.title; $('undo').disabled = $('redo').disabled = true; render()
 }
 
 // ---------- opening files
@@ -83,7 +97,8 @@ async function openFiles(list) {
   leaveDraft()
   const pics = [...list].filter(isPic); if (pics.length) { await addImages(pics); list = [...list].filter(f => !isPic(f)); if (!list.length) return }
   const files = [...list], project = files.find(f => /\.asmguide$/i.test(f.name))
-  if (project) return busy('Opening…', async () => { const r = F.unpack(await project.arrayBuffer()); load(r.doc, r.geos, r.images) })
+  if (project) return busy('Opening…', async () => openBytes(await project.arrayBuffer()))
+  if (ui.home) newProject()
   await busy('Reading files…', async () => {
     const got = [], bad = []
     for (const f of files) {
@@ -106,7 +121,8 @@ function addParts(got) {
     ui.frame = null
   })
 }
-function sample() {
+/** Puts the sample box into the open project, with its steps if asked. */
+function sample(steps) {
   const solid = g => { g = g.index ? g.toNonIndexed() : g; return new Float32Array(g.attributes.position.array) }
   const rr = (w, d, r) => { const s = new THREE.Shape(), x = -w / 2, y = -d / 2; s.moveTo(x + r, y); s.lineTo(-x - r, y); s.absarc(-x - r, y + r, r, -Math.PI / 2, 0); s.lineTo(-x, -y - r); s.absarc(-x - r, -y - r, r, 0, Math.PI / 2); s.lineTo(x + r, -y); s.absarc(x + r, -y - r, r, Math.PI / 2, Math.PI); s.lineTo(x, y + r); s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5); return s }
   const ex = (s, depth) => new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 14 })
@@ -120,6 +136,7 @@ function sample() {
     { name: 'Lid', color: '#f0f0ec', positions: solid(ex(lid, 3)), matrix: at(0, 0, 35.1) },
     { name: 'Pin', color: '#d0604f', positions: pin, matrix: at(-30, 0, 32.2) }, { name: 'Pin', color: '#d0604f', positions: pin.slice(), matrix: at(30, 0, 32.2) }
   ] }])
+  if (steps) edit(() => { const [box, divider, lid, ...pins] = S.doc.parts.map(p => p.id); S.doc.steps = [[box], [divider], [lid], pins].map(M.newStep); ui.step = 0; ui.tab = 'steps' })
 }
 
 let job = 0, made = null
@@ -199,6 +216,11 @@ function setView(v) {      // a turned step keeps its own view; Put together tur
   if (ui.tab === 'steps' && S.doc.steps[ui.step]) S.doc.steps[ui.step].view = v; else S.doc.view = v
   draw()
 }
+/** The same view as a true isometric one, from above the nearest corner. */
+const isometric = v => ({ ...v, az: Math.PI / 4 + Math.round((v.az - Math.PI / 4) / (Math.PI / 2)) * Math.PI / 2, el: Math.atan(Math.SQRT1_2) })
+$('iso').onclick = () => { ui.frame = null; edit(() => setView({ ...isometric(theView()), zoom: 1, px: 0, py: 0 })) }
+// Steps seen from underneath stay that way, so a part coming in from below isn't hidden.
+const allIsometric = () => edit(() => { S.doc.steps.forEach((s, i) => { const v = V.viewOf(i), o = isometric(v); s.view = v.el < 0 ? { ...o, el: -o.el } : o }); S.doc.view = isometric(S.doc.view) })
 let ptr = null
 canvas.addEventListener('pointerdown', e => {
   document.activeElement?.blur?.()
@@ -269,7 +291,8 @@ const textField = (label, value, set, props = {}, after) => h('label', { classNa
 const btn = (t, onclick, props = {}) => h('button', { onclick, ...props }, t)
 
 function render() {
-  $('empty').hidden = S.doc.parts.length > 0
+  $('home').hidden = !ui.home; $('empty').hidden = S.doc.parts.length > 0
+  for (const e of [$('save'), $('pdf'), ...document.querySelectorAll('#tabs button')]) e.disabled = !S.doc.parts.length
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab))
   if (document.activeElement !== $('title')) $('title').value = S.doc.title
   document.title = S.doc.title || 'Assembly Guide'; document.documentElement.style.setProperty('--accent', S.doc.accent)
@@ -294,7 +317,7 @@ function renderLeft() {
       ondragstart: e => { e.dataTransfer.setData('text/plain', 'step'); ui.dragging = i }, ondragover: e => { if (ui.dragging != null) { e.preventDefault(); e.currentTarget.classList.add('over') } }, ondragleave: e => e.currentTarget.classList.remove('over'),
       ondragend: () => { ui.dragging = null }, ondrop: e => { const from = ui.dragging; ui.dragging = null; if (from == null || from === i) return; e.preventDefault(); e.stopPropagation(); edit(() => { const [m] = S.doc.steps.splice(from, 1); const to = from < i ? i - 1 : i; S.doc.steps.splice(to, 0, m); ui.step = to }) }
     }, h('b', {}, String(i + 1)), s.parts.length ? h('img', { src: V.shotStep(i, 144, 109, 2, true), alt: '', draggable: false }) : h('span', { className: 'soft' }, 'No parts yet'))))
-    L.append(h('div', { className: 'row wrap' }, btn('New move', newMove, { className: 'go' }), btn('Add empty step', () => edit(() => { S.doc.steps.splice(ui.step + 1, 0, M.newStep()); ui.step = Math.min(ui.step + 1, S.doc.steps.length - 1) })), btn('Make steps for me', makeSteps)))
+    L.append(h('div', { className: 'row wrap' }, btn('New move', newMove, { className: 'go' }), btn('Add empty step', () => edit(() => { S.doc.steps.splice(ui.step + 1, 0, M.newStep()); ui.step = Math.min(ui.step + 1, S.doc.steps.length - 1) }))))
   } else if (ui.tab === 'arrange') {
     const ks = M.kinds()
     L.append(h('h2', {}, `${S.doc.parts.length} part${S.doc.parts.length === 1 ? '' : 's'}`))
@@ -316,6 +339,7 @@ function renderLeft() {
       choose('Drawing style', d.look, [['real', 'Your part colours'], ['highlight', 'Highlight new parts'], ['line', 'Line drawing']], v => { d.look = v }),
       h('label', { className: 'f' }, h('span', {}, 'Accent colour'), field(h('input', { type: 'color', value: d.accent }), v => { S.doc.accent = v }, page)),
       check('Cover page', d.cover, v => { d.cover = v }), check('Parts list page', d.partsPage, v => { d.partsPage = v }), check('Letters on parts', d.labels, v => { d.labels = v }),
+      btn('Make all isometric', allIsometric, { title: 'Turn every picture to an isometric view' }),
       h('h3', {}, 'Cover'), textField('Made by', d.by, v => { S.doc.by = v }, {}, page), textField('Introduction', d.intro, v => { S.doc.intro = v }, { rows: 3 }, page),
       h('div', { className: 'row' }, btn(d.logo ? 'Change logo' : 'Add logo', () => $('logofile').click()), d.logo && btn('Remove', () => edit(() => { S.doc.logo = null }))))
   }
@@ -354,7 +378,6 @@ const del = () => edit(() => { M.removeParts(ui.sel); ui.sel = []; ui.frame = nu
 const spin = (axis, ang, about) => edit(() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), ang); for (const id of ui.sel) M.rotateAbout(M.part(id), q, about || new THREE.Vector3(...M.part(id).pos)) })
 const turnAll = axis => edit(() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), Math.PI / 2), c = M.box(S.doc.parts).getCenter(new THREE.Vector3()); for (const p of S.doc.parts) M.rotateAbout(p, q, c); M.turnStarts(q, c); ui.frame = null })
 const useAsm = () => edit(() => { for (const p of S.doc.parts) if (p.asm) { p.pos = [...p.asm.pos]; p.quat = [...p.asm.quat] } ui.frame = null })
-const makeSteps = () => busy('Working out the order…', () => { ui.tool = null; edit(() => { S.doc.steps = M.autoSteps(); ui.step = 0; ui.tab = 'steps' }) })
 
 /** Every object with a checkbox. A group is one row. */
 function partList(on, set, hint = () => '') {
@@ -376,7 +399,7 @@ function setMoves(ids, on) {
 function stepPanel(R) {
   if (ui.draft) return draftPanel(R)
   const s = S.doc.steps[ui.step], i = ui.step
-  if (!s) { R.append(h('h2', {}, 'No steps yet'), h('p', {}, 'Let the app work out an order from how the parts fit, or save each move yourself.'), h('div', { className: 'row wrap' }, btn('Make steps for me', makeSteps, { className: 'go' }), btn('New move', newMove))); return }
+  if (!s) { R.append(h('h2', {}, 'No steps yet'), h('p', {}, 'Click New move, check the parts that move, and set where they start and end. Each move you save becomes a step.'), h('div', { className: 'row wrap' }, btn('New move', newMove, { className: 'go' }))); return }
   const cur = () => S.doc.steps[i], ks = M.kinds(), auto = M.autoNote(i), state = M.stepState(i)
   R.append(h('div', { className: 'row' }, h('h2', { className: 'grow', style: 'margin:0' }, `Step ${i + 1}`), btn('Duplicate', () => edit(() => { const c = structuredClone(cur()); c.id = M.uid(); c.parts = []; S.doc.steps.splice(i + 1, 0, c); ui.step = i + 1 }), { className: 'mini', title: 'New step with the same view, note and hardware' }), btn('Delete', () => edit(() => { S.doc.steps.splice(i, 1); ui.step = Math.max(0, i - 1) }), { className: 'mini' })))
   R.append(h('h3', {}, 'Check what moves in this step'), partList(s.parts.map(x => x.id), setMoves))
@@ -423,7 +446,7 @@ function renderTools() {
     const mode = (t, m) => btn(t, () => { ui.tool = null; ui.faces = []; ui.gizmo = m; render() }, { className: !ui.tool && ui.gizmo === m ? 'on' : '' })
     T.append(mode('Move', 'translate'), mode('Turn', 'rotate'), btn('Join faces', () => { ui.tool = ui.tool === 'join' ? null : 'join'; ui.faces = []; ui.joined = null; render() }, { className: ui.tool === 'join' ? 'on' : '', disabled: S.doc.parts.length < 2 }),
       btn(ui.snap ? 'Snap: on' : 'Snap: off', () => { ui.snap = !ui.snap; render() }, { title: 'Move in 0.5 mm and turn in 15° increments' }), btn('Fit', () => { ui.frame = null; Object.assign(S.doc.view, { zoom: 1, px: 0, py: 0 }); draw() }),
-      S.doc.steps.length ? '' : btn('New move', () => { setTab('steps'); newMove() }), btn(S.doc.steps.length ? 'Go to steps' : 'Make steps', () => S.doc.steps.length ? setTab('steps') : makeSteps(), { className: 'go' }))
+      S.doc.steps.length ? btn('Go to steps', () => setTab('steps'), { className: 'go' }) : btn('New move', () => { setTab('steps'); newMove() }, { className: 'go' }))
     if (ui.tool === 'join') ban(ui.faces.length ? 'Now click the flat face it should sit against, on another part.' : 'Click a flat face on the part you want to move.')
     else if (ui.joined && ui.sel.length) {
       const n = ui.joined.normal.toArray(), c = ui.joined.center
@@ -501,26 +524,32 @@ function draftPanel(R) {
 }
 
 // ---------- timeline: every move that happens. One row per moving part, one column per step
-const COL = 120, NAME = 168
+const NAME = 168; let COL = 120      // a step's column: never narrower than this, wider when there is room
+/** The columns share out the full width of the timeline. */
+function fitTime() {
+  const g = $('time').querySelector('.grid'), n = S.doc.steps.length; if (!g || !g.clientWidth || !n) return
+  COL = Math.max(120, (g.clientWidth - NAME) / n); $('time').style.setProperty('--col', COL + 'px'); playhead()
+}
+new ResizeObserver(fitTime).observe($('time'))
 function playhead() { const e = $('head'); if (e) e.style.left = NAME + (ui.step + (1 - ui.t)) * COL + 'px'; const o = $('count'); if (o) o.textContent = `Step ${ui.step + 1} of ${S.doc.steps.length}` }
 function renderTime() {
   const T = $('time'), old = T.querySelector('.grid'), sx = old?.scrollLeft || 0, sy = old?.scrollTop || 0
   T.replaceChildren(); if (T.hidden) return
   const steps = S.doc.steps, n = steps.length, ks = M.kinds(), bases = steps.map((_, i) => M.stepState(i).base.map(p => p.id))
   const seek = e => { const g = T.querySelector('.grid'), v = Math.max(0, Math.min(n - 0.001, (e.clientX - g.getBoundingClientRect().left + g.scrollLeft - NAME) / COL)), i = Math.floor(v); ui.playing++; ui.t = Math.min(0.999, 1 - (v - i)); if (i !== ui.step) { ui.step = i; ui.tool = null; render() } else { placeGizmo(); playhead(); draw() } }
-  const nums = h('div', { className: 'line nums', style: `width:${NAME + n * COL}px`,
+  const nums = h('div', { className: 'line nums', style: `width:calc(${NAME}px + ${n} * var(--col))`,
     onpointerdown: e => { if (e.clientX < T.getBoundingClientRect().left + NAME) return; const up = () => { removeEventListener('pointermove', seek); removeEventListener('pointerup', up) }; addEventListener('pointermove', seek); addEventListener('pointerup', up); seek(e) }
   }, h('div', { className: 'name' }, 'Part'), steps.map((_, i) => h('div', { className: 'cell' + (i === ui.step ? ' now' : '') }, `Step ${i + 1}`)), h('i', { id: 'head' }))
   const first = u => steps.findIndex(s => s.parts.some(x => u.ids.includes(x.id)))
   const rows = M.units(S.doc.parts.map(p => p.id)).filter(u => first(u) >= 0).sort((a, b) => first(a) - first(b)).map(u => {
     const name = M.unitName(u), on = u.ids.includes(ui.mv?.id)
-    const row = h('div', { className: 'line' + (on ? ' sel' : ''), style: `width:${NAME + n * COL}px` },
+    const row = h('div', { className: 'line' + (on ? ' sel' : ''), style: `width:calc(${NAME}px + ${n} * var(--col))` },
       h('div', { className: 'name', title: name }, !u.group && h('i', { className: 'badge', style: 'font-style:normal' }, M.kindOf(ks, u.ids[0]).label), h('span', {}, name)), steps.map((_, i) => h('div', { className: 'cell' + (i === ui.step ? ' now' : '') })),
-      h('div', { className: 'stay', style: `left:${NAME + first(u) * COL + COL / 2}px;width:${(n - first(u)) * COL - COL / 2}px` }))
+      h('div', { className: 'stay', style: `left:calc(${NAME}px + ${first(u) + 0.5} * var(--col));width:calc(${n - first(u) - 0.5} * var(--col))` }))
     steps.forEach((s, at) => {
       const ids = u.ids.filter(id => entry(id, at)); if (!ids.length) return
       const p = M.part(ids[0])
-      const chip = h('button', { className: 'chip' + (on && at === ui.step ? ' on' : ''), style: `left:${NAME + at * COL + 3}px;width:${COL - 6}px`, title: (bases[at].includes(p.id) ? 'The starting part' : 'Moves from start to end') + '. Drag to another step', 'aria-label': `${name}, in step ${at + 1}` }, h('img', { src: thumb(p), alt: '', draggable: false }), h('span', {}, name))
+      const chip = h('button', { className: 'chip' + (on && at === ui.step ? ' on' : ''), style: `left:calc(${NAME + 3}px + ${at} * var(--col));width:calc(var(--col) - 6px)`, title: (bases[at].includes(p.id) ? 'The starting part' : 'Moves from start to end') + '. Drag to another step', 'aria-label': `${name}, in step ${at + 1}` }, h('img', { src: thumb(p), alt: '', draggable: false }), h('span', {}, name))
       if (u.group) chip.classList.add('set')
       let x0 = null, dx = 0
       chip.onpointerdown = e => { x0 = e.clientX; dx = 0; chip.setPointerCapture(e.pointerId) }
@@ -533,7 +562,7 @@ function renderTime() {
     return row
   })
   T.append(h('div', { className: 'transport' }, h('b', {}, 'Timeline'), h('div', { className: 'keys' }, key('Previous step (←)', 'M3 2h2v12H3zM14 2v12L6 8z', () => go(-1)), key(ui.run === ui.playing ? 'Stop (Space)' : 'Play this step (Space)', ui.run === ui.playing ? 'M3 3h10v10H3z' : 'M3 1.5v13L14 8z', toggle), key('Next step (→)', 'M11 2h2v12h-2zM2 2v12l8-6z', () => go(1)), h('output', { id: 'count' })), h('div', { className: 'row' }, btn('Play all', () => play(true), { className: 'mini' }), btn('New move', newMove, { className: 'mini' }))), h('div', { className: 'grid' }, nums, rows))
-  const g = T.querySelector('.grid'); g.scrollLeft = sx; g.scrollTop = sy; playhead()
+  const g = T.querySelector('.grid'); fitTime(); g.scrollLeft = sx; g.scrollTop = sy; playhead()
 }
 function focusPart(id, i) { ui.playing++; ui.step = i; ui.t = 1; ui.tool = null; ui.mvStep = S.doc.steps[i].id; ui.mv = startSpot(id, i); render() }
 function shift(ids, a, b) {
@@ -781,12 +810,14 @@ function checkFit(f) {
 }
 function fitPages() {
   const s = $('pages').firstElementChild; if (!s || !made) return
-  const k = Math.min(1, ($('stage').clientWidth - 48) / made.w); s.style.width = made.w * k + 'px'; s.style.height = made.count * (made.h + 22) * k + 'px'; s.firstElementChild.style.transform = `scale(${k})`
+  const P = $('pages'), was = s.offsetWidth, top = P.scrollTop, k = Math.max(0.1, (P.clientWidth - 32) / made.w); s.style.width = made.w * k + 'px'; s.style.height = made.count * (made.h + 22) * k + 'px'; s.firstElementChild.style.transform = `scale(${k})`
+  if (was && s.isConnected && ui.fit === s) P.scrollTop = 22 + (top - 22) * made.w * k / was      // resizing keeps the same spot in view
+  ui.fit = s
 }
 async function exportPDF() {
   document.activeElement?.blur?.(); leaveDraft()
   if (!S.doc.parts.length) return
-  if (!S.doc.steps.some(s => s.parts.length)) { toast('Save some moves or make steps first, then export.'); return setTab('steps') }
+  if (!S.doc.steps.some(s => s.parts.length)) { toast('Save at least one move first, then export.'); return setTab('steps') }
   await busy('Making your PDF…', async () => {
     const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`), 'final'); say('Making your PDF…')
     if (native) { const ok = await native.postMessage({ op: 'pdf', html: r.html, count: r.count, w: r.w, h: r.h, name: fileName() + '.pdf' }); if (ok) toast('PDF saved.') }
@@ -822,8 +853,8 @@ addEventListener('resize', layout); layout()
 function setTab(t) { ui.tab = t; ui.tool = null; ui.faces = []; ui.joined = null; ui.t = 1; ui.playing++; job++; render() }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab))
 field($('title'), v => { S.doc.title = v }, () => { if (onPaper()) { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) } })
-$('undo').onclick = undo; $('redo').onclick = redo; $('save').onclick = save; $('pdf').onclick = exportPDF
-$('open').onclick = $('choose').onclick = () => $('file').click(); $('sample').onclick = sample
+$('gohome').onclick = goHome; $('archive').onclick = () => goPlace('archive'); $('homenew').onclick = newProject; $('homeopen').onclick = () => $('file').click(); $('undo').onclick = undo; $('redo').onclick = redo; $('save').onclick = save; $('pdf').onclick = exportPDF
+$('open').onclick = $('choose').onclick = () => $('file').click()
 $('file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) openFiles(f) }
 $('logofile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return
@@ -849,23 +880,122 @@ addEventListener('keydown', e => {
   if ((e.key === 'Backspace' || e.key === 'Delete') && ui.tab === 'words' && picked()) { e.preventDefault(); removePick() }
   if ((e.key === 'Backspace' || e.key === 'Delete') && ui.tab === 'arrange' && ui.sel.length) { e.preventDefault(); del() }
 })
-function fresh() { if (S.doc.parts.length && !confirm('Start a new guide? Save this one first if you want to keep it.')) return; load(M.blank(), []); ui.tab = 'arrange'; render() }
-window.app = { newMove, saveMove,  undo, redo, save, open: () => $('file').click(), pdf: exportPDF, fresh, openPending, S, ui, M, V, build, pack, openFiles }
+// ---------- home: the list of projects
+const when = at => {
+  const d = new Date(at), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return days === 0 ? `Today, ${time}` : days === 1 ? `Yesterday, ${time}` : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+}
+const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+// Folders and the archive are kept in one small file next to the projects, so filing a project never changes its date.
+let lib = { folders: [], in: {}, archived: {} }, place = 'all', into = null, naming = null      // place: 'all', 'archive' or a folder's id
+async function readLib() { try { const j = await readJSON('folders'); if (j) lib = { folders: j.folders || [], in: j.in || {}, archived: j.archived || {}, sampled: !!j.sampled }; return true } catch (e) { console.error(e) } }
+const keepLib = () => store.write('folders', 'json', new TextEncoder().encode(JSON.stringify(lib)))
+async function file(fn) { fn(); try { await keepLib() } catch (e) { console.error(e); toast('That change couldn’t be saved.') } await listProjects() }
+const folderOf = id => lib.folders.find(f => f.id === lib.in[id])
+const dots = (label, items) => { const b = btn('', e => { e.stopPropagation(); popup(b, items()) }, { className: 'dots', title: 'More', 'aria-label': label, 'aria-haspopup': 'menu' }); b.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="13" cy="8" r="1.6"/></svg>'; return b }
+/** A small menu under a button. items: [label, action, 'red'?], '-' for a line, or a plain string as a heading. */
+let closeMenu = () => {}
+function popup(at, items) {
+  const was = at.getAttribute('aria-expanded') === 'true'; closeMenu(); if (was) return
+  const m = $('menu'), r = at.getBoundingClientRect(); at.setAttribute('aria-expanded', 'true')
+  m.replaceChildren(...items.map(i => i === '-' ? h('hr') : typeof i === 'string' ? h('small', {}, i) : h('button', { role: 'menuitem', className: i[2] || '', onclick: () => { closeMenu(); i[1]() } }, i[0]))); m.hidden = false
+  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, r.right - m.offsetWidth < 8 ? r.left : r.right - m.offsetWidth)) + 'px'; m.style.top = (r.bottom + 4 + m.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - 4 - m.offsetHeight) : r.bottom + 4) + 'px'
+  const all = [...m.querySelectorAll('button')], away = e => { if (!m.contains(e.target) && !at.contains(e.target)) closeMenu() }
+  const keys = e => { const n = all.indexOf(document.activeElement); if (e.key === 'Escape') { e.preventDefault(); closeMenu(); at.focus() } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(n + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus() } else if (e.key === 'Tab') closeMenu() }
+  addEventListener('pointerdown', away, true); addEventListener('keydown', keys, true); addEventListener('resize', closeMenu); all[0].focus()
+  closeMenu = () => { m.hidden = true; at.removeAttribute('aria-expanded'); removeEventListener('pointerdown', away, true); removeEventListener('keydown', keys, true); removeEventListener('resize', closeMenu); closeMenu = () => {} }
+}
+async function sure(title, text, yes) {
+  $('askt').textContent = title; $('ask').querySelector('p').textContent = text; $('ask').querySelector('.bad').textContent = yes; $('ask').returnValue = ''; $('ask').showModal()
+  await new Promise(ok => $('ask').addEventListener('close', ok, { once: true })); return $('ask').returnValue === 'yes'
+}
+/** Makes a folder and lets its name be typed right away; a project can go straight into it. */
+const newFolder = id => { const f = { id: M.uid(), name: 'New folder' }; naming = f.id; return file(() => { lib.folders.push(f); if (id) lib.in[id] = f.id }) }
+const moveTo = (id, folder) => file(() => { if (folder) lib.in[id] = folder; else delete lib.in[id] })
+const goPlace = p => { place = p; listProjects() }
+const projectMenu = o => lib.archived[o.id] ? [['Put back', () => file(() => { delete lib.archived[o.id] })], '-', ['Delete project', () => deleteProject(o), 'red']]
+  : ['Move to folder', ...lib.folders.map(f => [(lib.in[o.id] === f.id ? '✓ ' : '') + f.name, () => moveTo(o.id, f.id)]), ['New folder…', () => newFolder(o.id)], folderOf(o.id) && ['Take out of folder', () => moveTo(o.id)], '-', ['Archive project', async () => { await file(() => { lib.archived[o.id] = true }); toast('Archived. You’ll find it under Archive, at the bottom left.') }], ['Delete project', () => deleteProject(o), 'red']].filter(Boolean)
+function shelf(all) {
+  const live = all.filter(o => !lib.archived[o.id]), n = f => live.filter(o => lib.in[o.id] === f).length
+  const drop = folder => ({ ondragover: e => { if (dragged) { e.preventDefault(); e.currentTarget.classList.add('over') } }, ondragleave: e => e.currentTarget.classList.remove('over'), ondrop: e => { if (!dragged) return; e.preventDefault(); e.stopPropagation(); const id = dragged; dragged = null; file(() => { delete lib.archived[id]; if (folder) lib.in[id] = folder; else delete lib.in[id] }) } })
+  const tab = (id, name, count, more = {}) => h('button', { className: 'place' + (place === id ? ' on' : ''), 'aria-current': place === id ? 'page' : 'false', onclick: () => goPlace(id), ...more }, h('span', {}, name), h('span', { className: 'soft' }, String(count)))
+  const row = f => {
+    if (naming !== f.id) return h('div', { className: 'fold', 'data-folder': f.id, ...drop(f.id) }, tab(f.id, f.name, n(f.id)), dots(`More for ${f.name}`, () => [['Rename', () => { naming = f.id; listProjects() }], ['Delete folder', async () => { if (n(f.id) && !(await sure(`Delete the folder “${f.name}”?`, 'The projects in it are kept. You’ll find them in All projects.', 'Delete folder'))) return; if (place === f.id) place = 'all'; file(() => { lib.folders = lib.folders.filter(o => o.id !== f.id); for (const k in lib.in) if (lib.in[k] === f.id) delete lib.in[k] }) }, 'red']]))
+    let over = false; const done = keep => { if (over) return; over = true; naming = null; const v = i.value.trim(); keep && v && v !== f.name ? file(() => { f.name = v }) : listProjects() }
+    const i = h('input', { value: f.name, maxLength: 60, 'aria-label': 'Folder name', onblur: () => done(true), onkeydown: e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false) } }); queueMicrotask(() => { i.focus(); i.select() }); return i
+  }
+  const add = btn('New folder', () => newFolder(), { className: 'mini', id: 'newfolder' })
+  $('folders').replaceChildren(tab('all', 'All projects', live.length, drop(null)), h('h2', {}, h('span', {}, 'Folders'), add), ...lib.folders.map(row))
+  const a = all.length - live.length; $('archive').textContent = a ? `Archive (${a})` : 'Archive'; $('archive').classList.toggle('on', place === 'archive'); $('archive').setAttribute('aria-current', place === 'archive' ? 'page' : 'false')
+}
+let dragged = null
+async function listProjects() {
+  const all = await Promise.all((await store.list()).map(async id => { try { const j = await readJSON(id); return { id, at: j.at || 0, pic: j.pic, title: j.doc.title, about: `${count(j.doc.parts.length, 'part')}, ${count(j.doc.steps.length, 'step')}` } } catch (e) { console.error(e); return { id, at: 0, title: 'Unreadable project', about: '' } } }))
+  all.sort((a, b) => b.at - a.at); if (!ui.home) return
+  if (place !== 'all' && place !== 'archive' && !lib.folders.some(f => f.id === place)) place = 'all'
+  closeMenu(); shelf(all); $('shown').querySelector('h1').textContent = place === 'all' ? 'All projects' : place === 'archive' ? 'Archive' : lib.folders.find(f => f.id === place).name
+  const now = all.filter(o => place === 'archive' ? lib.archived[o.id] : !lib.archived[o.id] && (place === 'all' || lib.in[o.id] === place))
+  $('projects').replaceChildren(...now.map(o => h('div', { className: 'proj', 'data-project': o.id, draggable: true, ondragstart: e => { dragged = o.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', o.title || 'Project') }, ondragend: () => { dragged = null } }, h('button', { className: 'openp', onclick: () => openProject(o.id) }, o.pic ? h('img', { src: o.pic, alt: '', draggable: false }) : h('span', { className: 'nopic' }), h('span', {}, h('b', {}, o.title.trim() || 'Untitled project'), h('span', { className: 'soft' }, [o.about, place === 'all' && folderOf(o.id)?.name].filter(Boolean).join(' · '))), o.at ? h('time', { dateTime: new Date(o.at).toISOString(), title: `Last changed ${new Date(o.at).toLocaleString()}` }, when(o.at)) : ''),
+    dots(`More for ${o.title.trim() || 'Untitled project'}`, () => projectMenu(o)))))
+  if (!now.length) $('projects').append(h('div', { className: 'none' }, place === 'archive' ? 'Nothing archived. To put a project here, click its three dots and choose Archive project.' : place !== 'all' ? 'This folder is empty. Drag a project onto it, or click a project’s three dots.' : all.length ? 'Everything is in the archive.' : 'No projects yet. Click New project, or drop your 3D files here.'))
+}
+/** Saves what is open and shows the list. */
+async function goHome() {
+  if (ui.home) return true
+  document.activeElement?.blur?.(); leaveDraft(); await flush(); if (dirty && S.doc.parts.length) return false      // it couldn't be saved, so stay
+  proj = null; savedGeo = ''; ui.home = true; load(M.blank(), []); await listProjects(); return true
+}
+function newProject() { into = place; proj = null; savedGeo = picKey = ''; pic = null; ui.home = false; load(M.blank(), []) }
+async function openProject(id) {
+  await busy('Opening…', async () => {
+    const [a, j] = [await store.read(id, 'asmguide'), await readJSON(id).catch(() => null)]; if (!a) throw new Error('That project couldn’t be found.')
+    const x = F.unpack(a), newer = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) && M.imagesIn(j.doc).every(n => x.images.has(n)), was = ui.home
+    ui.home = false; try { load(newer ? j.doc : x.doc, x.geos, x.images) } catch (e) { ui.home = was; throw e }
+    proj = id; savedGeo = newer ? j.k : ''; pic = j?.pic || null; picKey = pic && newer ? JSON.stringify([S.doc.parts, S.doc.look]) : ''
+  })
+}
+/** A project file from outside joins the list. If the very same project is already there, that one opens. */
+async function openBytes(buf) {
+  const r = F.unpack(buf), same = JSON.stringify({ ...M.blank(), ...r.doc }); leaveDraft(); await flush()
+  for (const id of await store.list()) if (JSON.stringify((await readJSON(id).catch(() => null))?.doc) === same) return openProject(id)
+  const was = ui.home; ui.home = false; try { load(r.doc, r.geos, r.images) } catch (e) { ui.home = was; throw e }
+  into = was ? place : null; proj = null; savedGeo = picKey = ''; changed(); await flush()
+}
+async function deleteProject(o) {
+  if (!(await sure(`Delete “${o.title.trim() || 'Untitled project'}”?`, 'To keep it out of the way instead, archive it.', 'Delete'))) return
+  try { await store.remove(o.id) } catch (e) { console.error(e); toast('That project couldn’t be deleted.'); return listProjects() }
+  file(() => { delete lib.in[o.id]; delete lib.archived[o.id] })
+}
+const fresh = async () => { if (await goHome()) newProject() }
+window.app = { sample, goHome, store, flush, newMove, saveMove,  undo, redo, save, open: () => $('file').click(), pdf: exportPDF, fresh, openPending, S, ui, M, V, build, pack, openFiles }
 
 async function openPending() {      // a project double-clicked in Finder
   const r = await fetch('pending/project').catch(() => null); if (!r?.ok) return false
-  await busy('Opening…', async () => { const x = F.unpack(await r.arrayBuffer()); load(x.doc, x.geos, x.images) }); return true
+  await busy('Opening…', async () => openBytes(await r.arrayBuffer())); return true
 }
 if (!/Mac/.test(navigator.platform)) for (const b of document.querySelectorAll('[title*="⌘"]')) b.title = b.title.replace('⇧⌘Z', 'Ctrl+Y').replace('⌘', 'Ctrl+')
 render(); $('undo').disabled = $('redo').disabled = true
-if (native) (async () => {
-  if (await openPending()) return
-  try {
-    const [a, b] = await Promise.all(['session/session.asmguide', 'session/session.json'].map(u => fetch(u).catch(() => null)))
-    if (!a?.ok) return
-    const x = F.unpack(await a.arrayBuffer()), j = b?.ok ? await b.json() : null
-    if (S.doc.parts.length) return
-    const newer = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) && M.imagesIn(j.doc).every(n => x.images.has(n)) ? j.doc : x.doc
-    if (newer.parts.length) load(newer, x.geos, x.images)
-  } catch (e) { console.error(e) }
+/** Before there was a list, the app kept one unnamed session. It becomes the first project. */
+async function adopt() {
+  const [a, b] = await Promise.all(['session/session.asmguide', 'session/session.json'].map(u => fetch(u).catch(() => null))); if (!a?.ok) return
+  const x = F.unpack(await a.arrayBuffer()), j = b?.ok ? await b.json().catch(() => null) : null
+  const doc = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) && M.imagesIn(j.doc).every(n => x.images.has(n)) ? j.doc : x.doc
+  if (doc.parts.length) { load(doc, x.geos, x.images); proj = null; savedGeo = picKey = ''; changed(); await flush(); const id = proj; if (dirty || !(await store.read(id, 'json')) || !(await store.read(id, 'asmguide'))) return; proj = null; savedGeo = ''; load(M.blank(), []) }
+  await native.postMessage({ op: 'retire' })
+}
+/** The sample box is put in the list once. Deleting it is final. */
+async function addSample() {
+  if (lib.sampled) return
+  const all = await Promise.all((await store.list()).map(id => readJSON(id).catch(() => null)))
+  if (!ui.home || S.doc.parts.length) return      // something was opened meanwhile: next time
+  if (!all.some(j => j?.doc.title === 'Sample box')) {
+    sample(true); const saved = flush(), id = proj; proj = null; savedGeo = picKey = ''; pic = null; load(M.blank(), [])      // no waiting before this point, so a quick click can't land in the sample
+    await saved; if (!(await store.read(id, 'json')) || !(await store.read(id, 'asmguide'))) return
+  }
+  lib.sampled = true; await keepLib()
+}
+;(async () => {
+  if (native) try { await adopt() } catch (e) { console.error(e) }
+  if (await readLib()) try { await addSample() } catch (e) { console.error(e) }
+  if (!(native && await openPending())) await listProjects()
 })()

@@ -8,13 +8,13 @@ srv.listen(0, async () => {
   const at = v => p.evaluate(v => { const c = document.getElementById('view').getBoundingClientRect(), q = app.V.camera.position.clone().set(...v).project(app.V.camera); return [c.left + (q.x + 1) / 2 * c.width, c.top + (1 - q.y) / 2 * c.height] }, v)
   const drag = async (from, dx, dy) => { await p.mouse.move(...from); await wait(80); await p.mouse.down(); await p.mouse.move(from[0] + dx, from[1] + dy, { steps: 6 }); await p.mouse.up(); await wait(150) }
   try {
-    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await wait(250)
+    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample()); await wait(250)
     // group the lid and both pins
     const items = p.locator('#left .item'); await items.nth(2).click(); await items.nth(3).click({ modifiers: ['Shift'] }); await items.nth(4).click({ modifiers: ['Shift'] }); await p.click('#right >> text="Group"'); await p.fill('#right input', 'Lid set'); await wait(150); await shot('g1-group')
     assert.deepEqual(await ev(() => app.S.doc.groups.map(g => [g.name, g.parts.length])), [['Lid set', 3]])
     await p.keyboard.press('Tab'); await p.mouse.click(300, 700); await p.mouse.click(...await at([0, 0, 38.1])); await wait(100); assert.equal(await ev(() => app.ui.sel.length), 3, 'clicking one part picks the group')
     // automatic steps treat it as one
-    await p.click('text=Make steps'); await wait(700); assert.deepEqual(await ev(() => app.S.doc.steps.map(s => s.parts.length)), [1, 1, 3])
+    await ev(() => { const [a, b, ...c] = app.S.doc.parts.map(q => q.id); app.S.doc.steps = [[a], [b], c].map(app.M.newStep) }); await p.click('[data-tab=steps]'); await wait(700); assert.deepEqual(await ev(() => app.S.doc.steps.map(s => s.parts.length)), [1, 1, 3])
     assert.deepEqual(await ev(() => { const s = app.M.stepState(2); return [s.moves.length, s.moves.filter(m => m.arrow).length, new Set(s.moves.map(m => m.off.toArray().map(v => v.toFixed(3)).join())).size, app.M.autoNote(2)] }), [3, 1, 1, 'Lower Lid set into place from above.'])
     assert.equal(await p.locator('.chip').count(), 3)
     // drag the group's start: all three keep their spacing
@@ -31,7 +31,7 @@ srv.listen(0, async () => {
     assert.deepEqual(await ev(() => [app.M.stepState(2).before.map(p => p.name), app.M.stepState(1).before.map(p => p.name), app.S.doc.steps.map(s => s.hidden.length)]), [['Divider'], ['Box'], [0, 0, 1]])
     await p.click('text=Show all'); assert.equal(await ev(() => app.M.stepState(2).before.length), 2); await p.click('#undo'); assert.equal(await ev(() => app.M.stepState(2).before.length), 1)
     // timeline moves the group together
-    const chip = await p.locator('.chip').nth(2).boundingBox(); await drag([chip.x + 40, chip.y + 10], -120, 0); assert.deepEqual(await ev(() => app.S.doc.steps.map(s => s.parts.length)), [1, 4]); await p.click('#undo')
+    const chip = await p.locator('.chip').nth(2).boundingBox(); await drag([chip.x + 40, chip.y + 10], -chip.width - 6, 0); assert.deepEqual(await ev(() => app.S.doc.steps.map(s => s.parts.length)), [1, 4]); await p.click('#undo')
     // new move by hand with the group, hiding inside it
     await p.click('#time >> text=New move'); await wait(120); await p.click('#right .parts >> text=Lid set'); await wait(120); assert.equal(await ev(() => app.S.doc.steps[3].parts.length), 3)
     await p.click('#tools >> text=End spot'); await wait(120); const c3 = await at(await ev(() => { const s = app.S.doc.steps[3].parts.map(x => app.M.endOf(x).pos); return [0, 1, 2].map(k => s.reduce((n, v) => n + v[k], 0) / 3) })); await drag([c3[0], c3[1] - 76], 0, -40)

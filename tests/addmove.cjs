@@ -13,7 +13,7 @@ srv.listen(0, async () => {
   // drags the handles' up arrow; they sit in the middle of everything that moves together
   const up = async (i, dy) => { const [spot, ns] = await p.evaluate(() => { const { ui, M, S } = app; return [ui.mv.spot, (ui.draft ? ui.draft.ids : M.matesIn(ui.mv.id, ui.step)).map(id => S.doc.parts.findIndex(q => q.id === id))] }), vs = []; for (const n of ns) vs.push((await mv(i, n))[spot]); const c = await at([0, 1, 2].map(k => vs.reduce((s, v) => s + v[k], 0) / vs.length)); await drag([c[0], c[1] - 76], 0, dy) }
   try {
-    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await wait(200); await p.click('text=Make steps'); await wait(700)
+    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample(true)); await wait(200); await wait(700)
     assert.equal(await names(), 'Box,Divider,Lid,Pin+Pin')
     const p0 = await pos(), later = await mv(2, 2), other = await mv(1, 1)
     // a part that comes in later also moves in step 2: its new move ends where the later one starts

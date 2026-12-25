@@ -7,7 +7,7 @@ srv.listen(0, async () => {
   const wait = ms => p.waitForTimeout(ms), url = `http://localhost:${srv.address().port}/`, shot = n => p.screenshot({ path: path.join(out, n + '.png') })
   const size = () => p.evaluate(() => { const r = i => document.getElementById(i).getBoundingClientRect(), v = r('view'); return { left: r('left').width, right: r('right').width, time: Math.round(r('time').height), view: [Math.round(v.width), Math.round(v.height)], drawn: [document.getElementById('view').width / devicePixelRatio, document.getElementById('view').height / devicePixelRatio] } })
   const pull = async (id, dx, dy) => { const r = await p.locator(id).boundingBox(), x = r.x + r.width / 2, y = r.y + r.height / 2; await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + dx, y + dy, { steps: 5 }); await p.mouse.up(); await wait(120) }
-  const start = async () => { await p.click('#sample'); await wait(200); await p.click('text=Make steps'); await wait(700) }
+  const start = async () => { await p.click('#homenew'); await p.evaluate(() => app.sample(true)); await wait(200); await wait(700) }
   try {
     await p.goto(url); await start(); const a = await size(); assert.deepEqual([a.left, a.right], [250, 290])
     await pull('#sleft', 90, 0); await pull('#sright', -60, 0); await pull('#stime', 0, -80); const c = await size()

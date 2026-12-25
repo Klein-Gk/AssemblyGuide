@@ -228,33 +228,6 @@ export const newText = (on, x, y, w, more) => ({ id: uid(), on, kind: 'text', x,
 export const imagesIn = doc => (doc.items || []).filter(b => b.kind === 'image').map(b => b.img)
 export const newStep = (parts = []) => ({ id: uid(), parts: parts.map(id => ({ id, dir: 'auto' })), gap: 1, note: null, tip: '', hardware: [], hidden: [], view: null, apart: true })
 
-/** Works backwards: repeatedly takes off the smallest part that can slide free, then reverses the order. */
-export function autoSteps() {
-  const ids = new Map(), out = [], ks = kinds()
-  let left = units(S.doc.parts.map(p => p.id)).map(u => { const p = fuse(u.ids.map(part)); ids.set(p, u.ids); return p })
-  const twins = p => ids.get(p).length > 1 ? [p] : left.filter(q => ids.get(q).length === 1 && kindOf(ks, q.id) === kindOf(ks, p.id))
-  const done = () => out.filter(g => g.length).map(g => newStep(g.flatMap(p => ids.get(p))))
-  if (left.length > 40) {   // too many to test every pair: bottom to top
-    const seen = new Set()
-    left.sort((a, b) => box([a]).min.z - box([b]).min.z)
-    for (const p of left) if (!seen.has(p)) { const same = twins(p); same.forEach(q => seen.add(q)); out.push(same) }
-    return done()
-  }
-  const vol = p => { const s = box([p]).getSize(new THREE.Vector3()); return s.x * s.y * s.z }
-  while (left.length > 1) {
-    const cand = left.map(p => ({ p, vol: vol(p), ...best(p, left.filter(q => q !== p)) }))
-    const free = cand.filter(c => c.blocked <= 0.04)
-    const pick = free.length ? free.sort((a, b) => a.vol - b.vol)[0] : cand.sort((a, b) => a.blocked - b.blocked)[0]
-    let group = [pick.p]
-    if (free.length) { const same = twins(pick.p); group = free.filter(c => same.includes(c.p) && c.dir === pick.dir).map(c => c.p) }
-    if (group.length === left.length) group = group.slice(0, -1)
-    out.unshift(group)
-    left = left.filter(p => !group.includes(p))
-  }
-  out.unshift(left)
-  return done()
-}
-
 /** True when nothing touches anything else, i.e. the parts are still spread out for printing. */
 export function looksLaidOut() {
   const b = S.doc.parts.map(p => box([p]).expandByScalar(0.3))

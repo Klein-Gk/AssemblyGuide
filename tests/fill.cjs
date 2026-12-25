@@ -8,7 +8,7 @@ srv.listen(0, async () => {
   const idle = async () => { await p.waitForTimeout(300); await p.waitForFunction(() => document.getElementById('busy').hidden) }
   try {
     for (const [n, f] of [null, ...files].entries()) {
-      await p.goto(`http://localhost:${srv.address().port}/`); f ? await p.setInputFiles('#file', f) : await p.click('#sample'); await idle(); await p.click('#tools >> text=Make steps'); await idle()
+      await p.goto(`http://localhost:${srv.address().port}/`); f ? await p.setInputFiles('#file', f) : (await p.click('#homenew'), await p.evaluate(() => app.sample())); await idle(); await p.evaluate(() => { app.S.doc.steps = app.M.kinds().map(k => app.M.newStep(k.parts.map(q => q.id))) }); await p.click('#tools >> text=Go to steps').catch(() => p.click('[data-tab=steps]')); await idle()
       for (const per of [1, 2, 4]) for (const paper of ['letter', 'a4']) {
         const r = await p.evaluate(async ([per, paper]) => {
           const d = app.S.doc; d.perPage = per; d.paper = paper; d.view.zoom = 0.4; d.steps.forEach(s => { s.view = { ...d.view, px: 0.5 } }); const { html } = await app.build(), dom = new DOMParser().parseFromString(html, 'text/html'), res = []

@@ -9,7 +9,7 @@ srv.listen(0, async () => {
   const spots = () => p.evaluate(() => { const d = app.S.doc, x = d.steps[2].parts[0], q = d.parts[2]; return { start: x.start && x.start.map((v, i) => +(v + q.pos[i]).toFixed(2)), end: q.pos.map(v => +v.toFixed(2)) } })
   const drag = async (from, dx, dy) => { await p.mouse.move(...from); await wait(80); await p.mouse.down(); await p.mouse.move(from[0] + dx, from[1] + dy, { steps: 6 }); await p.mouse.up(); await wait(150) }
   try {
-    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await wait(200); await p.click('text=Make steps'); await wait(700)
+    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample(true)); await wait(200); await wait(700)
     await p.click('#left .step:nth-of-type(3)'); await wait(250); await shot('t1-step')
     // drag the start by its up arrow
     const s0 = await p.evaluate(() => { const m = app.M.stepState(2).moves[0]; return m.p.pos.map((v, i) => v + m.off.getComponent(i)) }), c = await at(s0)
@@ -31,9 +31,9 @@ srv.listen(0, async () => {
     assert(blue[0] === 0 && blue[1] > 500, 'ghost pixels, pdf and screen: ' + blue)
     // timeline: drag the divider's block two columns right; the step it leaves empty goes away
     const order = () => p.evaluate(() => app.S.doc.steps.map(s => s.parts.map(x => app.M.part(x.id).name).join('+')).join())
-    const chip = await p.locator('.chip').nth(1).boundingBox(); await drag([chip.x + 40, chip.y + 10], 240, 0); assert.equal(await order(), 'Box,Lid,Pin+Pin+Divider'); await p.click('#undo'); assert.equal(await order(), 'Box,Divider,Lid,Pin+Pin')
+    const chip = await p.locator('.chip').nth(1).boundingBox(); await drag([chip.x + 40, chip.y + 10], 2 * (chip.width + 6), 0); assert.equal(await order(), 'Box,Lid,Pin+Pin+Divider'); await p.click('#undo'); assert.equal(await order(), 'Box,Divider,Lid,Pin+Pin')
     // scrub and play
-    const g = await p.locator('.nums').boundingBox(); await p.mouse.click(g.x + 168 + 120 * 2.5, g.y + 12); await wait(150); assert.deepEqual(await p.evaluate(() => [app.ui.step, +app.ui.t.toFixed(1)]), [2, 0.5]); await shot('t3-scrub')
+    const g = await p.locator('.nums').boundingBox(); await p.mouse.click(g.x + 168 + (g.width - 168) / 4 * 2.5, g.y + 12); await wait(150); assert.deepEqual(await p.evaluate(() => [app.ui.step, +app.ui.t.toFixed(1)]), [2, 0.5]); await shot('t3-scrub')
     await p.click('text=Play all'); await wait(600); assert.equal(await p.evaluate(() => app.ui.step), 0); await wait(8000); assert.deepEqual(await p.evaluate(() => [app.ui.step, app.ui.t]), [3, 1])
     await p.keyboard.press('ArrowLeft'); assert.equal(await p.evaluate(() => app.ui.step), 2); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Space'); await wait(700); assert(await p.evaluate(() => app.ui.t < 1)); await p.keyboard.press('Space'); assert.equal(await p.evaluate(() => app.ui.t), 1)
     // ---- saving moves by hand, starting from nothing

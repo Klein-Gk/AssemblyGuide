@@ -7,7 +7,7 @@ srv.listen(0, async () => {
   const pos = i => p.evaluate(i => app.S.doc.parts[i].pos.slice(), i)
   const at = v => p.evaluate(v => { const c = document.getElementById('view').getBoundingClientRect(), q = app.V.camera.position.clone().set(...v).project(app.V.camera); return [c.left + (q.x + 1) / 2 * c.width, c.top + (1 - q.y) / 2 * c.height] }, v)
   try {
-    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await p.waitForTimeout(300)
+    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample()); await p.waitForTimeout(300)
     await p.mouse.click(...await at([0, 0, 36.6])); await p.waitForTimeout(150)
     assert.equal(await p.evaluate(() => app.M.part(app.ui.sel[0])?.name), 'Lid')
     // drag the blue (up) arrow

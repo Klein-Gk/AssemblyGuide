@@ -5,6 +5,7 @@ const fs = require('fs'), path = require('path')
 const env = process.env, testing = !!env.GUIDE_DATA      // tests only: own data folder, no save dialogs
 if (testing) app.setPath('userData', path.join(env.GUIDE_DATA, 'profile'))
 const data = testing ? env.GUIDE_DATA : path.join(app.getPath('appData'), 'Assembly Guide')
+const projects = path.join(data, 'projects')
 const ui = fs.existsSync(path.join(__dirname, 'ui')) ? path.join(__dirname, 'ui') : path.join(__dirname, '../ui')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json' }
 let win, pending = null, printing = '', leaving = false
@@ -25,6 +26,7 @@ async function serve(req) {
   if (u.pathname === '/print') return send(printing, TYPES['.html'])
   let file = path.join(ui, name)
   if (u.pathname.startsWith('/session/')) file = path.join(data, name)
+  if (u.pathname.startsWith('/projects/')) file = path.join(projects, name)
   if (u.pathname.startsWith('/pending/')) { file = pending; pending = null }
   try { return send(await fs.promises.readFile(file), TYPES[path.extname(file)] || 'application/octet-stream') } catch { return send('', 'text/plain', 404) }
 }
@@ -51,8 +53,18 @@ ipcMain.handle('app', async (e, m) => {
   if (e.sender !== win.webContents) throw new Error('Unknown request')
   const name = path.basename(String(m.name || 'Assembly guide'))
   if (m.op === 'autosave') {
-    if (!['session.asmguide', 'session.json'].includes(m.file)) throw new Error('Bad request')
-    const f = path.join(data, m.file); await fs.promises.writeFile(f + '.new', Buffer.from(m.b64, 'base64')); await fs.promises.rename(f + '.new', f); return true
+    if (!/^[a-z0-9]{1,16}\.(asmguide|json)$/.test(m.file)) throw new Error('Bad request')
+    const f = path.join(projects, m.file); await fs.promises.writeFile(f + '.new', Buffer.from(m.b64, 'base64')); await fs.promises.rename(f + '.new', f); return true
+  }
+  if (m.op === 'projects') return (await fs.promises.readdir(projects)).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5))
+  if (m.op === 'remove') {
+    if (!/^[a-z0-9]{1,16}$/.test(m.id)) throw new Error('Bad request')
+    for (const ext of ['json', 'asmguide']) { const f = path.join(projects, m.id + '.' + ext); if (fs.existsSync(f)) await (testing ? fs.promises.rm(f) : shell.trashItem(f)) }
+    return true
+  }
+  if (m.op === 'retire') {      // the single session of older versions, now in the project list
+    for (const ext of ['json', 'asmguide']) { const f = path.join(data, 'session.' + ext); if (fs.existsSync(f)) await fs.promises.rename(f, path.join(data, 'session-old.' + ext)) }
+    return true
   }
   if (m.op === 'save') return save(Buffer.from(m.b64, 'base64'), name)
   if (m.op === 'pdf') return save(await pdf(m), name)
@@ -62,7 +74,7 @@ ipcMain.handle('app', async (e, m) => {
 function menu() {
   const item = (label, accelerator, code) => ({ label, accelerator, click: () => js(code) })
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: '&File', submenu: [item('New Guide', 'CmdOrCtrl+N', 'app.fresh()'), item('Open or Add Files…', 'CmdOrCtrl+O', 'app.open()'), { type: 'separator' }, item('Save Project…', 'CmdOrCtrl+S', 'app.save()'), item('Export PDF…', 'CmdOrCtrl+E', 'app.pdf()'), { type: 'separator' }, { role: 'quit', label: 'Exit' }] },
+    { label: '&File', submenu: [item('New Project', 'CmdOrCtrl+N', 'app.fresh()'), item('Open or Add Files…', 'CmdOrCtrl+O', 'app.open()'), { type: 'separator' }, item('Save Project…', 'CmdOrCtrl+S', 'app.save()'), item('Export PDF…', 'CmdOrCtrl+E', 'app.pdf()'), { type: 'separator' }, { role: 'quit', label: 'Exit' }] },
     { label: '&Edit', submenu: [item('Undo', 'CmdOrCtrl+Z', 'app.undo()'), item('Redo', 'CmdOrCtrl+Y', 'app.redo()'), { ...item('Redo', 'CmdOrCtrl+Shift+Z', 'app.redo()'), visible: false, acceleratorWorksWhenHidden: true }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: '&View', submenu: [{ role: 'togglefullscreen', label: 'Full Screen' }] },
     { label: '&Help', submenu: [{ label: 'Open Source Licenses', click: () => shell.openPath(path.join(__dirname, 'Open Source Licenses.txt')) }, { label: 'About Assembly Guide', click: () => dialog.showMessageBox(win, { title: 'About', message: 'Assembly Guide', detail: `Version ${require('./package.json').version}` }) }] }
@@ -70,7 +82,7 @@ function menu() {
 }
 
 app.whenReady().then(async () => {
-  fs.mkdirSync(data, { recursive: true }); protocol.handle('guide', serve); pending = projectIn(process.argv)
+  fs.mkdirSync(projects, { recursive: true }); protocol.handle('guide', serve); pending = projectIn(process.argv)
   win = new BrowserWindow({ width: 1360, height: 860, minWidth: 960, minHeight: 600, backgroundColor: '#1b1b1d', title: 'Assembly Guide', icon: path.join(__dirname, 'icon.ico'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
   menu()
   win.webContents.on('will-navigate', e => e.preventDefault()); win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

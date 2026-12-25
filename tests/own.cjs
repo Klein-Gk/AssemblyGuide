@@ -14,7 +14,7 @@ srv.listen(0, async () => {
   const inPage = f => p.frameLocator('#pages iframe').locator(f)
   const pic = (name, w, h, color, clear) => ev(([w, h, color, clear]) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.fillStyle = color; if (clear) x.arc(w / 2, h / 2, h / 3, 0, 7); else x.rect(0, 0, w, h); x.fill(); x.fillStyle = '#fff'; x.fillRect(w * .1, h * .1, w * .2, h * .2); return c.toDataURL('image/png').split(',')[1] }, [w, h, color, clear]).then(b => ({ name, mimeType: 'image/png', buffer: Buffer.from(b, 'base64') }))
   try {
-    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#sample'); await wait(200); await p.click('text=Make steps'); await wait(700)
+    await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample(true)); await wait(200); await wait(700)
     await p.click('[data-tab=words]'); await idle(); assert.equal(await order(), 'Cover,Parts,Steps 1 to 2,Steps 3 to 4'); assert.equal(await inPage('.page').count(), 4, 'the real pages'); await shot('o1-pages')
     assert.deepEqual(await p.locator('#tabs button').allTextContents(), ['Put together', 'Steps', 'Words & pictures', 'Pages'])
     await p.setViewportSize({ width: 960, height: 600 }); await wait(200); assert(await ev(() => { const r = [...document.querySelectorAll('#bar>*')].map(e => e.getBoundingClientRect()); return r.every((a, i) => a.right <= innerWidth && (!i || a.left >= r[i - 1].right)) }), 'top bar fits'); await p.setViewportSize({ width: 1360, height: 860 }); await wait(200)
@@ -67,7 +67,7 @@ srv.listen(0, async () => {
     // Pages shows the same thing, not editable
     await p.click('[data-tab=pages]'); await idle(); assert.equal(await inPage('[contenteditable]').count(), 0); assert.equal(await inPage('.it').count(), 4); assert(!(await p.locator('#right').isVisible())); await shot('o7-view')
     // save, start over, reopen: everything comes back exactly
-    const back = await ev(async () => { const imgs = () => app.M.imagesIn(app.S.doc).map(n => app.M.images.get(n)), a = imgs(), doc = JSON.stringify(app.S.doc), z = app.pack(); app.M.images.clear(); await app.openFiles([new File([z], 'a.asmguide')]); const b = imgs(); return [a.length, a.every((x, i) => x && x === b[i]), doc === JSON.stringify(app.S.doc)] }); assert.deepEqual(back, [3, true, true])
+    const back = await ev(async () => { const imgs = () => app.M.imagesIn(app.S.doc).map(n => app.M.images.get(n)), a = imgs(), doc = JSON.stringify(app.S.doc), z = app.pack(); await app.goHome(); for (const id of await app.store.list()) await app.store.remove(id); app.M.images.clear(); await app.openFiles([new File([z], 'a.asmguide')]); const b = imgs(); return [a.length, a.every((x, i) => x && x === b[i]), doc === JSON.stringify(app.S.doc)] }); assert.deepEqual(back, [3, true, true])
     // projects from before all this still open
     await ev(async () => { for (const k of ['pages', 'items', 'styles']) app.S.doc[k] = undefined; await app.openFiles([new File([app.pack()], 'old.asmguide')]) }); assert.deepEqual(await ev(() => [app.S.doc.pages, app.S.doc.items]), [[], []]); await p.click('[data-tab=words]'); await idle(); assert.equal(await inPage('.page').count(), 4)
     console.log('own: ok')

@@ -69,6 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }()
+    private lazy var projects: URL = {
+        let u = data.appendingPathComponent("projects"); try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u
+    }()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let config = WKWebViewConfiguration()
@@ -111,8 +114,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let name = ((m["name"] as? String) ?? "Assembly guide") as NSString
         switch op {
         case "autosave":
-            guard let f = m["file"] as? String, ["session.asmguide", "session.json"].contains(f), let d = Data(base64Encoded: m["b64"] as? String ?? "") else { return reply(nil, "Bad request") }
-            do { try d.write(to: data.appendingPathComponent(f), options: .atomic); reply(true, nil) } catch { reply(nil, error.localizedDescription) }
+            guard let f = m["file"] as? String, f.range(of: "^[a-z0-9]{1,16}\\.(asmguide|json)$", options: .regularExpression) != nil, let d = Data(base64Encoded: m["b64"] as? String ?? "") else { return reply(nil, "Bad request") }
+            do { try d.write(to: projects.appendingPathComponent(f), options: .atomic); reply(true, nil) } catch { reply(nil, error.localizedDescription) }
+        case "projects":
+            let all = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
+            reply(all.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }, nil)
+        case "remove":
+            guard let id = m["id"] as? String, id.range(of: "^[a-z0-9]{1,16}$", options: .regularExpression) != nil else { return reply(nil, "Bad request") }
+            do {
+                for ext in ["json", "asmguide"] {
+                    let u = projects.appendingPathComponent(id + "." + ext); guard FileManager.default.fileExists(atPath: u.path) else { continue }
+                    if env["GUIDE_DATA"] != nil { try FileManager.default.removeItem(at: u) } else { try FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+                }
+                reply(true, nil)
+            } catch { reply(nil, error.localizedDescription) }
+        case "retire":      // the single session of older versions, now in the project list
+            for ext in ["json", "asmguide"] {
+                let u = data.appendingPathComponent("session." + ext), old = data.appendingPathComponent("session-old." + ext)
+                if FileManager.default.fileExists(atPath: u.path) { try? FileManager.default.removeItem(at: old); try? FileManager.default.moveItem(at: u, to: old) }
+            }
+            reply(true, nil)
         case "save":
             guard let d = Data(base64Encoded: m["b64"] as? String ?? "") else { return reply(nil, "Couldn't save.") }
             save(d, name as String, reply)
@@ -144,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let url = task.request.url!, name = url.lastPathComponent
         var file: URL? = ui.appendingPathComponent(name)
         if url.path.hasPrefix("/session/") { file = data.appendingPathComponent(name) }
+        if url.path.hasPrefix("/projects/") { file = projects.appendingPathComponent(name) }
         if url.path.hasPrefix("/pending/") { file = pending; pending = nil }
         guard let file, let d = try? Data(contentsOf: file) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!); task.didFinish(); return
@@ -187,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.keyEquivalentModifierMask = mods; if mine { i.target = self }; return i
         }
         menu("Assembly Guide", [item("About Assembly Guide", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), item("Open Source Licenses", #selector(licenses), mine: true), .separator(), item("Hide Assembly Guide", #selector(NSApplication.hide(_:)), "h"), .separator(), item("Quit Assembly Guide", #selector(NSApplication.terminate(_:)), "q")])
-        menu("File", [item("New Guide", #selector(new), "n", mine: true), item("Open or Add Files…", #selector(openFile), "o", mine: true), .separator(), item("Save Project…", #selector(saveFile), "s", mine: true), item("Export PDF…", #selector(export), "e", mine: true), .separator(), item("Close", #selector(NSWindow.performClose(_:)), "w")])
+        menu("File", [item("New Project", #selector(new), "n", mine: true), item("Open or Add Files…", #selector(openFile), "o", mine: true), .separator(), item("Save Project…", #selector(saveFile), "s", mine: true), item("Export PDF…", #selector(export), "e", mine: true), .separator(), item("Close", #selector(NSWindow.performClose(_:)), "w")])
         menu("Edit", [item("Undo", #selector(undoEdit), "z", mine: true), item("Redo", #selector(redoEdit), "z", [.command, .shift], mine: true), .separator(), item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
         NSApp.mainMenu = main
