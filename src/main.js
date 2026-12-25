@@ -1,0 +1,613 @@
+import * as THREE from 'three'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import * as F from './files.js'
+import * as M from './model.js'
+import * as V from './scene.js'
+import { build, PAPER } from './pages.js'
+
+const { S } = M, $ = id => document.getElementById(id), native = window.webkit?.messageHandlers?.app
+const h = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag)
+  for (const k in props) k.startsWith('on') ? e.addEventListener(k.slice(2), props[k]) : k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k])
+  e.append(...kids.flat().filter(k => k != null && k !== false)); return e
+}
+const ui = { tab: 'arrange', step: 0, sel: [], tool: null, faces: [], joined: null, gizmo: 'translate', snap: true, t: 1, frame: null, mv: null, playing: 0, draft: null, look: null }
+const canvas = $('view'), over = $('over')
+V.start(canvas)
+
+// ---------- messages
+let toastT
+function toast(t, ms = 4200) { $('toast').textContent = t; $('toast').classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('show'), ms) }
+async function busy(text, fn) {
+  $('busy').hidden = false; $('busy').firstElementChild.textContent = text
+  await new Promise(r => setTimeout(r, 40))
+  try { return await fn() } catch (e) { console.error(e); toast(e?.message || String(e), 7000) } finally { $('busy').hidden = true }
+}
+const say = t => { $('busy').firstElementChild.textContent = t }
+
+// ---------- undo and saving
+const past = [], future = []; let pending = null, dirty = false
+const snapNow = () => JSON.stringify(S.doc)
+function pushUndo(s) { past.push(s); if (past.length > 150) past.shift(); future.length = 0 }
+function changed() { dirty = true; $('undo').disabled = !past.length; $('redo').disabled = !future.length; autosave() }
+/** Every change goes through here: remembers the old state, applies, redraws. */
+function edit(fn) { const was = snapNow(); fn(); M.settle(); pushUndo(was); changed(); render() }
+function restore(json) { S.doc = JSON.parse(json); ui.sel = ui.sel.filter(M.part); ui.step = Math.min(ui.step, Math.max(0, S.doc.steps.length - 1)); ui.faces = []; ui.joined = null; changed(); render() }
+function undo() { document.activeElement?.blur?.(); if (ui.draft && past.length <= ui.draft.depth) return cancelDraft(); if (past.length) { future.push(snapNow()); restore(past.pop()) } }
+function redo() { if (future.length) { past.push(snapNow()); restore(future.pop()) } }
+/** Text fields and sliders update as you type; one undo step per visit to the field. */
+function field(el, set, after = () => {}) {
+  el.addEventListener('focus', () => { pending = snapNow() })
+  el.addEventListener('pointerdown', () => { pending = snapNow() })
+  el.addEventListener('input', () => { if (pending) { pushUndo(pending); pending = null } set(el.value); changed(); after() })
+  return el
+}
+
+let autoT, savedGeo = ''
+const geoKey = () => S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)).sort().join()
+function pack() {
+  const ids = new Set(S.doc.parts.flatMap(p => p.meshes.map(m => m.geo)))
+  return F.pack(snapNow(), [...ids].map(id => [id, M.geos.get(id).pos]))
+}
+const b64 = u8 => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = bad; r.readAsDataURL(new Blob([u8])) })
+function autosave() { if (native) { clearTimeout(autoT); autoT = setTimeout(flush, 1500) } }
+async function flush() {
+  clearTimeout(autoT); if (!native || !dirty) return
+  dirty = false
+  try {
+    const k = geoKey()      // the heavy geometry is only written when the parts themselves changed
+    if (k !== savedGeo) { await native.postMessage({ op: 'autosave', file: 'session.asmguide', b64: await b64(pack()) }); savedGeo = k }
+    await native.postMessage({ op: 'autosave', file: 'session.json', b64: await b64(new TextEncoder().encode(JSON.stringify({ k, doc: S.doc }))) })
+  } catch (e) { dirty = true; console.error(e) }
+}
+window.flushSave = flush
+async function saveFile(name, u8, type) {
+  if (native) return native.postMessage({ op: 'save', name, b64: await b64(u8) })
+  const a = h('a', { href: URL.createObjectURL(new Blob([u8], { type })), download: name }); a.click(); return true
+}
+const fileName = () => (S.doc.title || 'Assembly guide').replace(/[/:\\]/g, '-')
+async function save() { document.activeElement?.blur?.(); leaveDraft(); const path = await busy('Saving…', () => saveFile(fileName() + '.asmguide', pack(), 'application/zip')); if (path) toast('Project saved.') }
+
+function load(doc, geos) {
+  M.geos.clear(); V.forget(); gizmo.detach()
+  for (const [id, pos] of geos) M.addGeo(id, pos)
+  if (doc.parts.some(p => p.meshes.some(m => !M.geos.has(m.geo)))) throw new Error('That project is missing some of its parts.')
+  S.doc = { ...M.blank(), ...doc }; past.length = future.length = 0
+  Object.assign(ui, { sel: [], step: 0, faces: [], tool: null, joined: null, frame: null, tab: S.doc.steps.length ? 'steps' : 'arrange' }); thumbs.clear()
+  changed(); render()
+}
+
+// ---------- opening files
+async function openFiles(list) {
+  leaveDraft()
+  const files = [...list], project = files.find(f => /\.asmguide$/i.test(f.name))
+  if (project) return busy('Opening…', async () => { const r = F.unpack(await project.arrayBuffer()); load(r.doc, r.geos) })
+  await busy('Reading files…', async () => {
+    const got = [], bad = []
+    for (const f of files) {
+      say(`Reading ${f.name}…`); await new Promise(r => setTimeout(r, 20))
+      try { got.push({ ...(await F.readModel(f.name, await f.arrayBuffer())), ext: f.name.split('.').pop().toLowerCase() }) } catch (e) { console.error(e); bad.push(e.message || `${f.name} couldn't be read.`) }
+    }
+    if (got.length) { say('Preparing parts…'); await new Promise(r => setTimeout(r, 20)); addParts(got) }
+    if (bad.length) toast(bad.join(' '), 8000)
+  })
+}
+function addParts(got) {
+  edit(() => {
+    const first = !S.doc.parts.length, all = got.flatMap(g => g.parts)
+    for (const p of all) S.doc.parts.push(M.makePart(p, p.color || F.paletteColor(S.doc.parts.length)))
+    if (!S.doc.title) S.doc.title = got[0].title
+    if (first) {
+      if (new Set(S.doc.parts.map(p => p.color)).size === 1 && S.doc.parts.length > 1) S.doc.look = 'highlight'
+      ui.tab = 'arrange'
+    }
+    ui.frame = null
+  })
+}
+function sample() {
+  const solid = g => { g = g.index ? g.toNonIndexed() : g; return new Float32Array(g.attributes.position.array) }
+  const rr = (w, d, r) => { const s = new THREE.Shape(), x = -w / 2, y = -d / 2; s.moveTo(x + r, y); s.lineTo(-x - r, y); s.absarc(-x - r, y + r, r, -Math.PI / 2, 0); s.lineTo(-x, -y - r); s.absarc(-x - r, -y - r, r, 0, Math.PI / 2); s.lineTo(x + r, -y); s.absarc(x + r, -y - r, r, Math.PI / 2, Math.PI); s.lineTo(x, y + r); s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5); return s }
+  const ex = (s, depth) => new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 14 })
+  const join = gs => { const a = gs.map(solid), o = new Float32Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length } return o }
+  const at = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z), ring = rr(80, 56, 8); ring.holes.push(rr(74, 50, 5))
+  const lid = rr(80, 56, 8); for (const x of [-30, 30]) { const c = new THREE.Path(); c.absarc(x, 0, 3, 0, Math.PI * 2); lid.holes.push(c) }
+  const pin = join([new THREE.CylinderGeometry(2.8, 2.8, 12, 32).rotateX(Math.PI / 2), new THREE.CylinderGeometry(5, 5, 3, 32).rotateX(Math.PI / 2).translate(0, 0, 7.5)])
+  addParts([{ title: 'Sample box', parts: [
+    { name: 'Box', color: '#4f86c6', positions: join([ex(rr(80, 56, 8), 3), ex(ring, 32).translate(0, 0, 3)]), matrix: at(0, 0, 0) },
+    { name: 'Divider', color: '#e8a33d', positions: solid(new THREE.BoxGeometry(3, 49.4, 26)), matrix: at(0, 0, 16.2) },
+    { name: 'Lid', color: '#f0f0ec', positions: solid(ex(lid, 3)), matrix: at(0, 0, 35.1) },
+    { name: 'Pin', color: '#d0604f', positions: pin, matrix: at(-30, 0, 32.2) }, { name: 'Pin', color: '#d0604f', positions: pin.slice(), matrix: at(30, 0, 32.2) }
+  ] }])
+}
+
+// ---------- moving parts
+const gizmo = new TransformControls(V.camera, canvas), handle = new THREE.Object3D(), hl = new THREE.Group()
+V.extras.add(handle, gizmo.getHelper(), hl); gizmo.setSize(0.85)
+let drag0 = null
+const entry = (id, i = ui.step) => S.doc.steps[i]?.parts.find(x => x.id === id)
+const isBase = (id, i = ui.step) => M.stepState(i).base.some(p => p.id === id)
+const startSpot = (id, i = ui.step) => ({ id, spot: isBase(id, i) ? 'end' : 'start' })
+const V3 = v => new THREE.Vector3(...v), Q4 = v => new THREE.Quaternion(...v)
+gizmo.addEventListener('mouseDown', () => {
+  if (ui.tab !== 'steps') return
+  const { id, spot } = ui.mv, s = S.doc.steps[ui.step], ms = M.stepState(ui.step).moves
+  drag0 = { json: snapNow(), at: handle.position.clone(), q: handle.quaternion.clone(), frame: ui.last, spot, list: M.matesIn(id, ui.step).map(id => {
+    const end = M.endOf(entry(id)), m = ms.find(m => m.p.id === id), x = entry(id)
+    return { id, end: V3(end.pos), endQ: [...end.quat], start: V3(end.pos).add(m?.off || V3([0, 0, 0])), startQ: [...(m?.quat || end.quat)], fixed: !!(m && (x.start || m.again)) }
+  }) }
+  s.view = { ...theView() }      // hold the view still from here on
+  if (spot === 'start') s.apart = true
+})
+gizmo.addEventListener('mouseDown', () => { if (ui.tab !== 'steps') drag0 = { json: snapNow(), at: handle.position.clone(), q: handle.quaternion.clone(), parts: ui.sel.map(id => structuredClone(M.part(id))) } })
+gizmo.addEventListener('objectChange', () => {
+  if (!drag0) return
+  const q = handle.quaternion.clone().multiply(drag0.q.clone().invert()), mv = handle.position.clone().sub(drag0.at)
+  if (drag0.spot) {      // the other spot stays where it was put
+    for (const o of drag0.list) {
+      const x = entry(o.id), go = (pos, quat) => ({ pos: pos.clone().sub(drag0.at).applyQuaternion(q).add(drag0.at).add(mv), quat: q.clone().multiply(Q4(quat)).normalize().toArray() })
+      let start = o.start, startQ = o.startQ, end = o.end
+      if (drag0.spot === 'start') { const g = go(o.start, o.startQ); start = g.pos; startQ = g.quat }
+      else { const g = go(o.end, o.endQ), e = x.end || M.part(o.id); end = g.pos; e.pos = end.toArray(); e.quat = g.quat; if (!o.fixed) continue }
+      x.start = start.clone().sub(end).toArray()
+      if (Q4(startQ).angleTo(Q4(M.endOf(x).quat)) > 0.0005) x.quat = startQ; else delete x.quat
+    }
+    return draw()
+  }
+  for (const o of drag0.parts) { const p = M.part(o.id); p.pos = o.pos; p.quat = o.quat; M.rotateAbout(p, q, drag0.at); p.pos = p.pos.map((v, i) => v + mv.getComponent(i)) }
+  draw()
+})
+gizmo.addEventListener('mouseUp', () => { if (drag0) { if (drag0.json !== snapNow()) { pushUndo(drag0.json); changed() } drag0 = null; ui.joined = null; render() } })
+gizmo.addEventListener('change', () => draw())
+function placeGizmo() {
+  if (ui.tab === 'steps') {
+    const ids = ui.mv && ui.t === 1 && !ui.tool ? M.matesIn(ui.mv.id, ui.step) : [], ms = ids.length ? M.stepState(ui.step).moves.filter(m => ids.includes(m.p.id)) : []
+    if (!ids.length || (ui.mv.spot === 'start' && !ms.length)) return gizmo.detach()
+    if (!drag0) { handle.position.set(0, 0, 0); for (const id of ids) { handle.position.add(V3(M.endOf(entry(id)).pos)); const m = ms.find(m => m.p.id === id); if (ui.mv.spot === 'start' && m) handle.position.add(m.off) }; handle.position.divideScalar(ids.length); handle.quaternion.identity(); handle.updateMatrixWorld() }
+  } else if (!(ui.tab === 'arrange' && ui.sel.length && ui.tool !== 'join')) return gizmo.detach()
+  else if (!drag0) { M.box(ui.sel.map(M.part)).getCenter(handle.position); handle.quaternion.identity(); handle.updateMatrixWorld() }
+  gizmo.setMode(ui.gizmo); gizmo.setTranslationSnap(ui.snap ? 0.5 : null); gizmo.setRotationSnap(ui.snap ? Math.PI / 12 : null)
+  if (gizmo.object !== handle) gizmo.attach(handle)
+}
+function highlight() {
+  hl.clear()
+  for (const f of ui.faces) {
+    const g = new THREE.BufferGeometry().setFromPoints(f.pts)
+    hl.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#1f6fd6', transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthTest: false })))
+  }
+}
+
+// ---------- drawing the stage
+let queued = false
+function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; drawNow() }) } }
+const theView = () => ui.tab === 'steps' ? V.viewOf(ui.step) : S.doc.view
+function drawNow() {
+  if (!S.doc.parts.length || ui.tab === 'pages') return
+  if (ui.tab === 'steps' && S.doc.steps[ui.step]) { ui.last = V.show({ step: ui.step, t: ui.t }, canvas, over, theView(), drag0?.frame); return }
+  ui.frame ||= M.box(S.doc.parts)
+  const v = theView(), b = new THREE.Box3(), m = V.measure([], v), f = ui.frame
+  for (let i = 0; i < 8; i++) { const c = new THREE.Vector3(i & 1 ? f.max.x : f.min.x, i & 2 ? f.max.y : f.min.y, i & 4 ? f.max.z : f.min.z); b.expandByPoint(new THREE.Vector3(c.dot(m.right), c.dot(m.up), c.dot(m.d))) }
+  V.show({ arrange: true }, canvas, over, v, { ...m, b })
+}
+new ResizeObserver(() => { gizmo.setSize(0.85 * 771 / Math.max(200, canvas.clientHeight)); draw(); if (ui.tab === 'pages') fitPages() }).observe($('stage'))
+
+function setView(v) {      // a turned step keeps its own view; Put together turns the shared one
+  if (ui.tab === 'steps' && S.doc.steps[ui.step]) S.doc.steps[ui.step].view = v; else S.doc.view = v
+  draw()
+}
+let ptr = null
+canvas.addEventListener('pointerdown', e => {
+  document.activeElement?.blur?.()
+  if (gizmo.object && gizmo.axis) return
+  ptr = { x: e.clientX, y: e.clientY, v: { ...theView() }, was: snapNow(), pan: e.button === 2 || e.shiftKey, moved: false }; canvas.setPointerCapture(e.pointerId)
+})
+canvas.addEventListener('pointermove', e => {
+  if (!ptr) return
+  const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y
+  if (!ptr.moved && Math.hypot(dx, dy) < 4) return
+  ptr.moved = true
+  const v = { ...ptr.v }, hh = canvas.clientHeight / 2
+  if (ptr.pan) { v.px -= dx / hh; v.py += dy / hh } else { v.az -= dx * 0.008; v.el = Math.max(-1.55, Math.min(1.55, v.el + dy * 0.008)) }
+  setView(v)
+})
+canvas.addEventListener('pointerup', e => {
+  if (!ptr) return
+  const p = ptr; ptr = null
+  if (p.moved) { pushUndo(p.was); changed(); renderSide(); return }
+  const r = canvas.getBoundingClientRect(), hit = V.pick(e.clientX - r.left, e.clientY - r.top, r.width, r.height); click(hit, e)
+})
+canvas.addEventListener('pointercancel', () => { ptr = null })
+canvas.addEventListener('contextmenu', e => e.preventDefault())
+let wheelT
+canvas.addEventListener('wheel', e => {
+  e.preventDefault(); const v = { ...theView() }
+  if (!wheelT) pushUndo(snapNow())
+  clearTimeout(wheelT); wheelT = setTimeout(() => { wheelT = null; changed(); renderSide() }, 350)
+  v.zoom = Math.max(0.3, Math.min(12, v.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)))); setView(v)
+}, { passive: false })
+
+const toggleSel = ids => { ui.sel = ids.every(i => ui.sel.includes(i)) ? ui.sel.filter(i => !ids.includes(i)) : [...new Set([...ui.sel, ...ids])] }
+function click(hit, e) {
+  if (ui.tab === 'arrange') {
+    if (ui.tool === 'join') {
+      if (!hit) return
+      const f = M.flatFace(hit.part, hit.mesh, hit.face)
+      if (ui.faces.length && M.mates(ui.faces[0].part).includes(f.part)) ui.faces = []
+      ui.faces.push(f)
+      if (ui.faces.length === 2) { const [a, b] = ui.faces; ui.faces = []; ui.tool = null; ui.sel = [...M.mates(a.part)]; edit(() => M.joinFaces(a, b, ui.sel)); ui.joined = b; }
+      return render()
+    }
+    if (!hit) ui.sel = []
+    else if (e.shiftKey || e.metaKey) toggleSel(M.mates(hit.part.id))
+    else ui.sel = [...M.mates(hit.part.id)]
+    ui.joined = null; render()
+  } else if (ui.tool?.dir && hit) {
+    const f = M.flatFace(hit.part, hit.mesh, hit.face), id = ui.tool.dir; ui.tool = null
+    edit(() => { for (const m of M.matesIn(id, ui.step)) { const x = entry(m); x.dir = 'custom'; x.vec = f.normal.toArray(); delete x.start; delete x.quat } })
+  } else if (ui.tab === 'steps') {
+    const r = canvas.getBoundingClientRect(), end = V.pickEnd(e.clientX - r.left, e.clientY - r.top, r.width, r.height)
+    if (ui.draft && hit && !entry(hit.part.id) && !draftMoved()) return draftPart(hit.part.id)
+    ui.look = null
+    if (hit && entry(hit.part.id)) ui.mv = startSpot(hit.part.id)
+    else if (end) ui.mv = { id: end, spot: 'end' }
+    else { if (!ui.draft) ui.mv = null; ui.look = hit ? hit.part.id : null }      // a part that isn't moving: offer to hide it
+    render()
+  }
+}
+
+// ---------- panels
+const thumbs = new Map()
+function thumb(p) { const k = M.sig(p) + S.doc.look + S.doc.accent; if (!thumbs.has(k)) thumbs.set(k, V.shotPart(p, 58, 45, 2, true)); return thumbs.get(k) }
+const check = (label, on, set) => h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: on, onchange: e => edit(() => set(e.target.checked)) }), label)
+const choose = (label, value, opts, set) => h('label', { className: 'f' }, h('span', {}, label), h('select', { onchange: e => edit(() => set(e.target.value)) }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))))
+const textField = (label, value, set, props = {}, after) => h('label', { className: 'f' }, h('span', {}, label), field(h(props.rows ? 'textarea' : 'input', { value, ...props }), set, after))
+const btn = (t, onclick, props = {}) => h('button', { onclick, ...props }, t)
+
+function render() {
+  $('empty').hidden = S.doc.parts.length > 0
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab))
+  if (document.activeElement !== $('title')) $('title').value = S.doc.title
+  document.title = S.doc.title || 'Assembly Guide'; document.documentElement.style.setProperty('--accent', S.doc.accent)
+  if (!S.doc.parts.length) { if (ui.tab === 'pages') ui.tab = 'arrange'; gizmo.detach(); return }
+  $('pages').hidden = ui.tab !== 'pages'; canvas.classList.toggle('picking', !!ui.tool)
+  if (ui.tab === 'steps') {      // always have one part of this step ready to place
+    if (ui.mvStep !== S.doc.steps[ui.step]?.id || (ui.mv && !entry(ui.mv.id))) { const m = S.doc.steps[ui.step] && M.stepState(ui.step).moves[0]; ui.look = null; ui.mv = m ? { id: m.p.id, spot: 'start' } : null; ui.mvStep = S.doc.steps[ui.step]?.id }
+  }
+  $('time').hidden = ui.tab !== 'steps' || !S.doc.steps.length
+  $('stime').hidden = $('time').hidden
+  for (const id of ['left', 'time', 'tabs']) $(id).inert = !!ui.draft; for (const id of ['open', 'save', 'pdf']) $(id).disabled = !!ui.draft
+  highlight(); placeGizmo(); renderLeft(); renderSide(); renderTools(); renderTime()
+  if (ui.tab === 'pages') paginate(); else draw()
+}
+function renderLeft() {
+  const L = $('left'), y = L.scrollTop; L.replaceChildren()
+  if (ui.tab === 'steps') {
+    L.append(h('h2', {}, 'Steps'))
+    S.doc.steps.forEach((s, i) => L.append(h('button', {
+      className: 'item step' + (i === ui.step ? ' on' : ''), draggable: true, onclick: () => { ui.playing++; ui.step = i; ui.tool = null; ui.t = 1; render() },
+      ondragstart: e => { e.dataTransfer.setData('text/plain', 'step'); ui.dragging = i }, ondragover: e => { if (ui.dragging != null) { e.preventDefault(); e.currentTarget.classList.add('over') } }, ondragleave: e => e.currentTarget.classList.remove('over'),
+      ondragend: () => { ui.dragging = null }, ondrop: e => { const from = ui.dragging; ui.dragging = null; if (from == null || from === i) return; e.preventDefault(); e.stopPropagation(); edit(() => { const [m] = S.doc.steps.splice(from, 1); const to = from < i ? i - 1 : i; S.doc.steps.splice(to, 0, m); ui.step = to }) }
+    }, h('b', {}, String(i + 1)), s.parts.length ? h('img', { src: V.shotStep(i, 144, 109, 2, true), alt: '', draggable: false }) : h('span', { className: 'soft' }, 'No parts yet'))))
+    L.append(h('div', { className: 'row wrap' }, btn('New move', newMove, { className: 'go' }), btn('Add empty step', () => edit(() => { S.doc.steps.splice(ui.step + 1, 0, M.newStep()); ui.step = Math.min(ui.step + 1, S.doc.steps.length - 1) })), btn('Make steps for me', makeSteps)))
+  } else if (ui.tab === 'arrange') {
+    const ks = M.kinds()
+    L.append(h('h2', {}, `${S.doc.parts.length} part${S.doc.parts.length === 1 ? '' : 's'}`))
+    const row = p => h('button', { className: 'item' + (ui.sel.includes(p.id) ? ' on' : ''), onclick: e => { if (e.shiftKey || e.metaKey) toggleSel([p.id]); else ui.sel = [p.id]; ui.joined = null; render() } },
+      h('img', { src: thumb(p), alt: '' }), h('span', {}, M.soft(p.name)), h('i', { className: 'badge', style: 'font-style:normal' }, M.kindOf(ks, p.id).label))
+    for (const g of S.doc.groups) L.append(h('div', { className: 'group' }, h('button', { className: 'item' + (g.parts.every(i => ui.sel.includes(i)) ? ' on' : ''), onclick: e => { if (e.shiftKey || e.metaKey) toggleSel(g.parts); else ui.sel = [...g.parts]; ui.joined = null; render() } }, h('b', {}, g.name), h('span', { className: 'soft' }, `${g.parts.length} parts`)), g.parts.map(i => row(M.part(i)))))
+    for (const p of S.doc.parts) if (!M.groupOf(p.id)) L.append(row(p))
+    if (S.doc.parts.length > 1 && !S.doc.groups.length) L.append(h('p', { className: 'soft' }, 'Shift-click several parts to group them.'))
+    L.append(btn('Add files', () => $('file').click()))
+  } else {
+    const d = S.doc, page = () => { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) }
+    L.append(h('h2', {}, 'Page setup'),
+      choose('Steps on each page', d.perPage, [[1, '1, large'], [2, '2'], [4, '4, compact']], v => { d.perPage = +v }),
+      choose('Paper', d.paper, [['letter', 'US Letter'], ['a4', 'A4']], v => { d.paper = v }),
+      choose('Drawing style', d.look, [['real', 'Your part colours'], ['highlight', 'Highlight new parts'], ['line', 'Line drawing']], v => { d.look = v }),
+      h('label', { className: 'f' }, h('span', {}, 'Accent colour'), field(h('input', { type: 'color', value: d.accent }), v => { S.doc.accent = v }, page)),
+      check('Cover page', d.cover, v => { d.cover = v }), check('Parts list page', d.partsPage, v => { d.partsPage = v }), check('Letters on parts', d.labels, v => { d.labels = v }),
+      h('h3', {}, 'Cover'), textField('Made by', d.by, v => { S.doc.by = v }, {}, page), textField('Introduction', d.intro, v => { S.doc.intro = v }, { rows: 3 }, page),
+      h('div', { className: 'row' }, btn(d.logo ? 'Change logo' : 'Add logo', () => $('logofile').click()), d.logo && btn('Remove', () => edit(() => { S.doc.logo = null }))))
+  }
+  L.scrollTop = y
+}
+function renderSide() {
+  const R = $('right'); R.hidden = ui.tab === 'pages'; $('app').classList.toggle('wide', ui.tab === 'pages'); $('sright').hidden = ui.tab === 'pages'
+  R.replaceChildren(); if (ui.tab === 'steps') stepPanel(R); else if (ui.tab === 'arrange') partPanel(R)
+  $('undo').disabled = !past.length; $('redo').disabled = !future.length
+}
+function partPanel(R) {
+  const ps = ui.sel.map(M.part)
+  if (!ps.length) {
+    R.append(h('h2', {}, 'Put the parts together'), h('p', {}, 'Arrange the parts the way they sit when the model is finished. The steps and arrows are worked out from this.'),
+      h('p', {}, 'Click a part to move or turn it, or use Join faces to snap two parts together.'), h('p', { className: 'soft' }, 'Drag the background to look around, Shift-drag to pan, scroll to zoom.'),
+      h('h3', {}, 'Whole model'), h('div', { className: 'row wrap' }, btn('Tip forward', () => turnAll([1, 0, 0])), btn('Tip sideways', () => turnAll([0, 1, 0]))))
+    if (S.doc.parts.some(p => p.asm)) R.append(h('h3', {}, 'From Bambu Studio'), h('p', { className: 'soft' }, 'This file also stores positions from the Assembly view.'), btn('Use Assembly view positions', useAsm))
+    return
+  }
+  if (ps.length > 1) {
+    const g = S.doc.groups.find(g => g.parts.length === ui.sel.length && g.parts.every(i => ui.sel.includes(i))), mid = M.box(ps).getCenter(new THREE.Vector3())
+    if (g) R.append(h('h2', {}, 'Group'), textField('Name', g.name, v => { S.doc.groups.find(o => o.id === g.id).name = v }, {}, renderLeft), h('p', { className: 'soft' }, `${ps.length} parts that move as one. To adjust one of them, click it in the list on the left.`), h('div', { className: 'row', style: 'margin-bottom:12px' }, btn('Ungroup', () => edit(() => M.ungroup(g.id)))))
+    else R.append(h('h2', {}, `${ps.length} parts selected`), h('div', { className: 'row', style: 'margin-bottom:12px' }, btn('Group', () => edit(() => M.makeGroup(ui.sel)), { className: 'go' })), h('p', { className: 'soft' }, 'A group moves as one and gets a single arrow. Its parts stay separate in the parts list.'))
+    R.append(h('h3', {}, 'Turn 90°'), h('div', { className: 'row' }, [['X', [1, 0, 0]], ['Y', [0, 1, 0]], ['Z', [0, 0, 1]]].map(([t, a]) => btn('Around ' + t, () => spin(a, Math.PI / 2, mid)))), h('h3', {}, 'More'), h('div', { className: 'row wrap' }, btn('Combine into one', () => edit(() => { M.combine(ui.sel); ui.sel = [ui.sel[0]] })), btn('Delete', del)), h('p', { className: 'soft', style: 'margin-top:10px' }, 'Combine turns them into one part for good. Use it for pieces printed as one, such as coloured lettering set into a lid.')); return
+  }
+  const p = ps[0]
+  R.append(h('h2', {}, 'Part'), textField('Name', p.name, v => { const ks = M.kindOf(M.kinds(), p.id).parts; for (const q of ks) M.part(q.id).name = v }, {}, renderLeft),
+    h('label', { className: 'f' }, h('span', {}, 'Colour'), field(h('input', { type: 'color', value: p.color }), v => { const q = M.part(p.id); q.color = v; q.meshes.forEach(m => { m.color = v }) }, () => { renderLeft(); draw() })),
+    h('h3', {}, 'Centre position, mm'), h('div', { className: 'row' }, ['X', 'Y', 'Z'].map((a, i) => h('label', { className: 'grow' }, a, field(h('input', { type: 'number', step: 0.1, value: +p.pos[i].toFixed(2) }), v => { if (v !== '' && isFinite(v)) M.part(p.id).pos[i] = +v }, () => { placeGizmo(); draw() })))),
+    h('h3', {}, 'Turn 90°'), h('div', { className: 'row' }, [['X', [1, 0, 0]], ['Y', [0, 1, 0]], ['Z', [0, 0, 1]]].map(([t, a]) => btn('Around ' + t, () => spin(a, Math.PI / 2)))),
+    h('h3', {}, 'More'), h('div', { className: 'row wrap' }, btn('Duplicate', () => edit(() => { const c = structuredClone(M.part(p.id)); c.id = M.uid(); delete c.asm; c.pos[0] += M.box([p]).getSize(new THREE.Vector3()).x * 1.1; S.doc.parts.push(c); ui.sel = [c.id] })), p.meshes.length > 1 && btn('Separate', () => edit(() => M.separate(p.id))), btn('Delete', del)))
+}
+const del = () => edit(() => { M.removeParts(ui.sel); ui.sel = []; ui.frame = null; if (!S.doc.parts.length) { S.doc.steps = []; ui.tab = 'arrange' } })
+const spin = (axis, ang, about) => edit(() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), ang); for (const id of ui.sel) M.rotateAbout(M.part(id), q, about || new THREE.Vector3(...M.part(id).pos)) })
+const turnAll = axis => edit(() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...axis), Math.PI / 2), c = M.box(S.doc.parts).getCenter(new THREE.Vector3()); for (const p of S.doc.parts) M.rotateAbout(p, q, c); M.turnStarts(q, c); ui.frame = null })
+const useAsm = () => edit(() => { for (const p of S.doc.parts) if (p.asm) { p.pos = [...p.asm.pos]; p.quat = [...p.asm.quat] } ui.frame = null })
+const makeSteps = () => busy('Working out the order…', () => { ui.tool = null; edit(() => { S.doc.steps = M.autoSteps(); ui.step = 0; ui.tab = 'steps' }) })
+
+function stepPanel(R) {
+  if (ui.draft) return draftPanel(R)
+  const s = S.doc.steps[ui.step], i = ui.step
+  if (!s) { R.append(h('h2', {}, 'No steps yet'), h('p', {}, 'Let the app work out an order from how the parts fit, or save each move yourself.'), h('div', { className: 'row wrap' }, btn('Make steps for me', makeSteps, { className: 'go' }), btn('New move', newMove))); return }
+  const cur = () => S.doc.steps[i], ks = M.kinds(), auto = M.autoNote(i), state = M.stepState(i)
+  R.append(h('div', { className: 'row' }, h('h2', { className: 'grow', style: 'margin:0' }, `Step ${i + 1}`), btn('Duplicate', () => edit(() => { const c = structuredClone(cur()); c.id = M.uid(); c.parts = []; S.doc.steps.splice(i + 1, 0, c); ui.step = i + 1 }), { className: 'mini', title: 'New step with the same view, note and hardware' }), btn('Delete', () => edit(() => { S.doc.steps.splice(i, 1); ui.step = Math.max(0, i - 1) }), { className: 'mini' })))
+  R.append(h('h3', {}, 'Parts added'))
+  for (const u of M.units(s.parts.map(x => x.id))) {
+    const x = entry(u.ids[0], i), p = M.part(x.id), base = state.base.some(b => b.id === p.id), k = M.kindOf(ks, p.id), each = f => u.ids.forEach(id => f(entry(id, i)))
+    const sel = u.ids.includes(ui.mv?.id), spot = (t, k) => btn(t, () => { ui.mv = { id: x.id, spot: k }; ui.t = 1; ui.playing++; if (k === 'start' && s.apart === false) edit(() => { cur().apart = true }); else render() }, { className: 'mini' + (sel && ui.mv.spot === k ? ' on' : '') })
+    R.append(h('div', { className: 'box' + (sel ? ' sel' : '') }, h('div', { className: 'row' }, !u.group && h('i', { className: 'badge', style: 'font-style:normal' }, k.label), h('span', { className: 'grow' }, u.group ? `${u.group.name}, ${u.ids.length} parts` : p.name), btn('Remove', () => edit(() => { cur().parts = cur().parts.filter(o => !u.ids.includes(o.id)) }), { className: 'mini' })),
+      base ? h('div', { className: 'soft' }, 'The starting part, already in place') : h('select', { 'aria-label': 'Direction', onchange: e => { const v = e.target.value; if (v === 'face') { ui.tool = { dir: x.id }; render() } else edit(() => each(o => { o.dir = v; delete o.start; delete o.quat })) } },
+        x.start && h('option', { value: 'hand', selected: true }, 'Start placed by hand'),
+        h('option', { value: 'auto', selected: !x.start && x.dir === 'auto' }, x.start ? 'Automatic' : M.standing(p, i) && M.unused().indexOf(p) < 0 ? 'From where it was' : `Automatic (${(M.DIRS[state.moves.find(m => m.p.id === p.id)?.dir] || ['best fit'])[0].toLowerCase()})`), Object.entries(M.DIRS).map(([v, [t]]) => h('option', { value: v, selected: !x.start && x.dir === v }, t)), x.dir === 'custom' && !x.start && h('option', { value: 'custom', selected: true }, 'Square to the face you picked'), h('option', { value: 'face' }, 'Pick a face…')),
+      !base && h('div', { className: 'row' }, spot('Start spot', 'start'), spot('End spot', 'end'))))
+  }
+  if (state.moves.length) R.append(h('p', { className: 'soft' }, 'Drag the handles to place a part. The see-through blue shape is its end spot, and it isn’t printed in the PDF.'))
+  const free = M.unused()
+  if (free.length) R.append(h('select', { 'aria-label': 'Add a part', onchange: e => { const v = e.target.value; if (v) edit(() => { for (const id of M.mates(v)) if (free.some(p => p.id === id)) cur().parts.push({ id, dir: 'auto' }) }) } }, h('option', { value: '' }, `Add a part (${free.length} left)…`), M.units(free.map(p => p.id)).map(u => h('option', { value: u.ids[0] }, u.group ? u.group.name : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`))))
+  showList(R, state)
+  R.append(h('h3', {}, 'Instruction'), field(h('textarea', { value: s.note ?? auto, 'aria-label': 'Instruction' }), v => { cur().note = v }), s.note != null ? btn('Use automatic text', () => edit(() => { cur().note = null }), { className: 'mini' }) : '',
+    h('div', { style: 'height:10px' }), textField('Tip or warning', s.tip, v => { cur().tip = v }, { placeholder: 'e.g. Don’t overtighten' }),
+    h('h3', {}, 'Screws, magnets, glue'))
+  s.hardware.forEach((x, j) => R.append(h('div', { className: 'row', style: 'margin-bottom:6px' }, field(h('input', { type: 'number', min: 1, value: x.qty, style: 'width:62px;flex:none', 'aria-label': 'Quantity' }), v => { cur().hardware[j].qty = v }), field(h('input', { value: x.name, placeholder: 'M3 × 8 screw', 'aria-label': 'Hardware' }), v => { cur().hardware[j].name = v }), btn('×', () => edit(() => cur().hardware.splice(j, 1)), { className: 'mini', title: 'Remove' }))))
+  R.append(btn('Add hardware', () => edit(() => cur().hardware.push({ qty: 1, name: '' })), { className: 'mini' }), h('h3', {}, 'Picture'),
+    h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: s.apart !== false, onchange: e => edit(() => { cur().apart = e.target.checked }) }), 'Show parts pulled apart'),
+    s.apart === false ? '' : h('label', { className: 'f' }, h('span', {}, 'Distance, for automatic starts'), field(h('input', { type: 'range', min: 0.3, max: 4, step: 0.05, value: s.gap }), v => { cur().gap = +v }, draw)),
+    h('label', { className: 'c', title: 'Otherwise the picture always fits everything in' }, h('input', { type: 'checkbox', checked: !!s.closeup, onchange: e => edit(() => { cur().closeup = e.target.checked; cur().view ||= { ...V.viewOf(i) } }) }), 'Close-up: print my zoom'),
+    h('div', { className: 'row wrap' }, btn('Use this view for all', () => edit(() => { S.doc.view = { ...V.viewOf(i) }; S.doc.fixedView = true; S.doc.steps.forEach(o => { o.view = null }) }), { className: 'mini' }), (s.view || S.doc.fixedView) && btn('Reset view', () => edit(() => { cur().view = null; S.doc.fixedView = false }), { className: 'mini' })))
+}
+/** Which of the parts already there are drawn in this step. */
+function showList(R, state) {
+  const i = ui.step, us = M.units(state.there.map(p => p.id)), hid = id => S.doc.steps[i].hidden?.includes(id); if (!us.length) return
+  const n = us.filter(u => u.ids.every(hid)).length
+  R.append(h('details', { className: 'show', open: ui.showOpen ?? n > 0, ontoggle: e => { ui.showOpen = e.target.open } }, h('summary', {}, 'Other parts shown' + (n ? ` (${n} hidden)` : '')),
+    us.map(u => h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: !u.ids.every(hid), onchange: e => hide(u.ids, !e.target.checked) }), M.unitName(u))),
+    h('div', { className: 'row wrap' }, btn('Hide all', () => hide(us.flatMap(u => u.ids), true), { className: 'mini' }), btn('Show all', () => hide(us.flatMap(u => u.ids), false), { className: 'mini', disabled: !n }),
+      !ui.draft && i < S.doc.steps.length - 1 && btn('Same for later steps', () => edit(() => { S.doc.steps.slice(i + 1).forEach(s => { s.hidden = [...(S.doc.steps[i].hidden || [])] }) }), { className: 'mini', title: 'Hide the same parts in every step after this one' }))))
+}
+const hide = (ids, on) => { ui.look = null; ui.playing++; ui.t = 1; edit(() => { const s = S.doc.steps[ui.step], rest = (s.hidden || []).filter(x => !ids.includes(x)); s.hidden = on ? [...rest, ...ids] : rest }) }
+/** Toolbar button for the part that was clicked but isn't moving. */
+const hideBtn = () => { const s = S.doc.steps[ui.step]; if (!ui.look || !M.part(ui.look) || s?.hidden?.includes(ui.look) || entry(ui.look)) return []; const u = { ids: M.mates(ui.look).filter(m => !entry(m)), group: M.groupOf(ui.look) }; return [btn(`Hide ${M.unitName(u)}`, () => hide(u.ids, true))] }
+function renderTools() {
+  const T = $('tools'), B = $('banner'); T.replaceChildren(); B.replaceChildren(); B.hidden = true
+  const ban = (...k) => { B.hidden = false; B.append(...k) }
+  if (ui.tab === 'arrange') {
+    const mode = (t, m) => btn(t, () => { ui.tool = null; ui.faces = []; ui.gizmo = m; render() }, { className: !ui.tool && ui.gizmo === m ? 'on' : '' })
+    T.append(mode('Move', 'translate'), mode('Turn', 'rotate'), btn('Join faces', () => { ui.tool = ui.tool === 'join' ? null : 'join'; ui.faces = []; ui.joined = null; render() }, { className: ui.tool === 'join' ? 'on' : '', disabled: S.doc.parts.length < 2 }),
+      btn(ui.snap ? 'Snap: on' : 'Snap: off', () => { ui.snap = !ui.snap; render() }, { title: 'Move in 0.5 mm and turn in 15° increments' }), btn('Fit', () => { ui.frame = null; Object.assign(S.doc.view, { zoom: 1, px: 0, py: 0 }); draw() }),
+      S.doc.steps.length ? '' : btn('New move', () => { setTab('steps'); newMove() }), btn(S.doc.steps.length ? 'Go to steps' : 'Make steps', () => S.doc.steps.length ? setTab('steps') : makeSteps(), { className: 'go' }))
+    if (ui.tool === 'join') ban(ui.faces.length ? 'Now click the flat face it should sit against, on another part.' : 'Click a flat face on the part you want to move.')
+    else if (ui.joined && ui.sel.length) {
+      const n = ui.joined.normal.toArray(), c = ui.joined.center
+      ban('Joined at the centre of both faces. Adjust it if needed:', h('div', { className: 'row' }, btn('Turn 90°', () => spin(n, Math.PI / 2, c)), btn('Turn 15°', () => spin(n, Math.PI / 12, c)), btn('Done', () => { ui.joined = null; render() })))
+    } else if (!ui.sel.length && M.looksLaidOut()) ban('These parts are still spread out, as they are for printing. Put them together first so the pictures show how they fit.', S.doc.parts.some(p => p.asm) ? h('div', { className: 'row' }, btn('Try Assembly view positions', useAsm)) : '')
+  } else if (ui.tab === 'steps' && ui.draft) {
+    draftTools(T, ban)
+  } else if (ui.tab === 'steps' && S.doc.steps.length) {
+    const mode = (t, m) => btn(t, () => { ui.gizmo = m; ui.t = 1; ui.playing++; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: !ui.mv })
+    T.append(mode('Move', 'translate'), mode('Turn', 'rotate'), btn(ui.snap ? 'Snap: on' : 'Snap: off', () => { ui.snap = !ui.snap; render() }, { title: 'Move in 0.5 mm and turn in 15° increments' }), ...hideBtn(), btn('See pages', () => setTab('pages'), { className: 'go' }))
+    if (ui.tool?.dir) ban('Click a flat face. The part will come in from the side that face points to.')
+  }
+}
+
+// ---------- new moves: a real step that is only kept when saved
+function newMove() {
+  leaveDraft(); ui.playing++
+  const json = snapNow(), s = M.newStep(); s.view = { ...theView() }
+  ui.draft = { json, depth: past.length, back: ui.step }
+  S.doc.steps.push(s); Object.assign(ui, { step: S.doc.steps.length - 1, t: 1, tool: null, mv: null, mvStep: s.id, gizmo: 'translate' }); render()
+}
+function draftPart(id) {      // starts and ends where the part is now, until one of them is dragged
+  const s = S.doc.steps[ui.step]; s.parts = []; M.settle()
+  s.parts = M.mates(id).map(id => ({ id, dir: 'auto', start: [0, 0, 0] })); s.hidden = s.hidden.filter(x => !M.mates(id).includes(x)); M.settle(); past.length = Math.min(past.length, ui.draft.depth)
+  ui.mv = { id, spot: 'start' }; ui.mvStep = s.id; render()
+}
+const draftMoved = () => (S.doc.steps[ui.step]?.parts || []).some(x => Math.hypot(...x.start) > 0.01 || (x.quat && new THREE.Quaternion(...x.quat).angleTo(new THREE.Quaternion(...M.endOf(x).quat)) > 0.001))
+function saveMove() {
+  const s = S.doc.steps[ui.step], x = s.parts[0]
+  if (!x) return toast('Click the part that moves first.')
+  if (!draftMoved()) return toast('Drag the start spot or the end spot first, so there’s a move to save.')
+  const follows = x => {      // starts exactly where an earlier move left it
+    const was = M.standing(M.part(x.id), ui.step), end = M.endOf(x)
+    return S.doc.steps.slice(0, ui.step).some(o => o.parts.some(y => y.id === x.id)) && was.pos.every((v, i) => Math.abs(v - end.pos[i] - x.start[i]) < 0.01) && Q4(was.quat).angleTo(Q4(x.quat || end.quat)) < 0.001
+  }
+  if (s.parts.every(follows)) for (const o of s.parts) { delete o.start; delete o.quat }      // keep following wherever it was left
+  past.length = ui.draft.depth; pushUndo(ui.draft.json); ui.draft = null; M.settle(); changed(); render(); toast(`Saved as step ${ui.step + 1}.`)
+}
+function cancelDraft() { const d = ui.draft; ui.draft = null; past.length = d.depth; S.doc = JSON.parse(d.json); Object.assign(ui, { step: Math.min(d.back, Math.max(0, S.doc.steps.length - 1)), mv: null, mvStep: null, t: 1 }); render() }
+function leaveDraft() { if (ui.draft) draftMoved() ? saveMove() : cancelDraft() }
+const spotBtn = (t, spot) => btn(t, () => { ui.mv = { id: S.doc.steps[ui.step].parts[0].id, spot }; render() }, { className: ui.mv?.spot === spot ? 'on' : '', disabled: !S.doc.steps[ui.step].parts.length })
+function draftTools(T, ban) {
+  const none = !S.doc.steps[ui.step].parts.length, mode = (t, m) => btn(t, () => { ui.gizmo = m; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: none })
+  T.append(spotBtn('1. Start spot', 'start'), spotBtn('2. End spot', 'end'), h('span', { style: 'width:14px' }), mode('Move', 'translate'), mode('Turn', 'rotate'), h('span', { style: 'width:14px' }), ...hideBtn(), btn('Cancel', cancelDraft), btn('Save move', saveMove, { className: 'go', disabled: none }))
+  ban(none ? 'Click the part that moves.' : ui.mv?.spot === 'end' ? 'Drag the part to where it ends up. The arrow points here, and the blue shape isn’t printed.' : 'Drag the part to where it starts. Then choose End spot, or save if the end is already right.')
+}
+function draftPanel(R) {
+  const s = S.doc.steps[ui.step], x = s.parts[0], ks = M.kinds()
+  R.append(h('h2', {}, 'New move'), h('label', { className: 'f' }, h('span', {}, 'Part'), h('select', { onchange: e => e.target.value && draftPart(e.target.value) }, h('option', { value: '' }, 'Choose a part or group…'), M.units(S.doc.parts.map(p => p.id)).map(u => h('option', { value: u.ids[0], selected: u.ids.includes(x?.id) }, u.group ? `${u.group.name} (${u.ids.length} parts)` : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`)))))
+  if (!x) return showList(R, M.stepState(ui.step))
+  showList(R, M.stepState(ui.step))
+  R.append(h('label', { className: 'f' }, h('span', {}, 'Instruction'), field(h('textarea', { value: s.note ?? '', placeholder: 'Leave empty for automatic text' }), v => { S.doc.steps[ui.step].note = v || null })),
+    h('div', { className: 'row' }, btn('Save move', saveMove, { className: 'go' }), btn('Cancel', cancelDraft)), h('p', { className: 'soft', style: 'margin-top:10px' }, 'You can add tips and hardware to the step after saving.'))
+}
+
+// ---------- timeline: every move that happens. One row per moving part, one column per step
+const COL = 120, NAME = 168
+function playhead() { const e = $('head'); if (e) e.style.left = NAME + (ui.step + (1 - ui.t)) * COL + 'px'; const o = $('count'); if (o) o.textContent = `Step ${ui.step + 1} of ${S.doc.steps.length}` }
+function renderTime() {
+  const T = $('time'), old = T.querySelector('.grid'), sx = old?.scrollLeft || 0, sy = old?.scrollTop || 0
+  T.replaceChildren(); if (T.hidden) return
+  const steps = S.doc.steps, n = steps.length, ks = M.kinds(), bases = steps.map((_, i) => M.stepState(i).base.map(p => p.id))
+  const seek = e => { const g = T.querySelector('.grid'), v = Math.max(0, Math.min(n - 0.001, (e.clientX - g.getBoundingClientRect().left + g.scrollLeft - NAME) / COL)), i = Math.floor(v); ui.playing++; ui.t = Math.min(0.999, 1 - (v - i)); if (i !== ui.step) { ui.step = i; ui.tool = null; render() } else { placeGizmo(); playhead(); draw() } }
+  const nums = h('div', { className: 'line nums', style: `width:${NAME + n * COL}px`,
+    onpointerdown: e => { if (e.clientX < T.getBoundingClientRect().left + NAME) return; const up = () => { removeEventListener('pointermove', seek); removeEventListener('pointerup', up) }; addEventListener('pointermove', seek); addEventListener('pointerup', up); seek(e) }
+  }, h('div', { className: 'name' }, 'Part'), steps.map((_, i) => h('div', { className: 'cell' + (i === ui.step ? ' now' : '') }, `Step ${i + 1}`)), h('i', { id: 'head' }))
+  const first = u => steps.findIndex(s => s.parts.some(x => u.ids.includes(x.id)))
+  const rows = M.units(S.doc.parts.map(p => p.id)).filter(u => first(u) >= 0).sort((a, b) => first(a) - first(b)).map(u => {
+    const name = M.unitName(u), on = u.ids.includes(ui.mv?.id)
+    const row = h('div', { className: 'line' + (on ? ' sel' : ''), style: `width:${NAME + n * COL}px` },
+      h('div', { className: 'name', title: name }, !u.group && h('i', { className: 'badge', style: 'font-style:normal' }, M.kindOf(ks, u.ids[0]).label), h('span', {}, name)), steps.map((_, i) => h('div', { className: 'cell' + (i === ui.step ? ' now' : '') })),
+      h('div', { className: 'stay', style: `left:${NAME + first(u) * COL + COL / 2}px;width:${(n - first(u)) * COL - COL / 2}px` }))
+    steps.forEach((s, at) => {
+      const ids = u.ids.filter(id => entry(id, at)); if (!ids.length) return
+      const p = M.part(ids[0])
+      const chip = h('button', { className: 'chip' + (on && at === ui.step ? ' on' : ''), style: `left:${NAME + at * COL + 3}px;width:${COL - 6}px`, title: (bases[at].includes(p.id) ? 'The starting part' : 'Moves from start to end') + '. Drag to another step', 'aria-label': `${name}, in step ${at + 1}` }, h('img', { src: thumb(p), alt: '', draggable: false }), h('span', {}, name))
+      if (u.group) chip.classList.add('set')
+      let x0 = null, dx = 0
+      chip.onpointerdown = e => { x0 = e.clientX; dx = 0; chip.setPointerCapture(e.pointerId) }
+      chip.onpointermove = e => { if (x0 != null) { dx = e.clientX - x0; chip.style.transform = `translateX(${dx}px)` } }
+      chip.onpointercancel = () => { x0 = null; chip.style.transform = '' }
+      chip.onpointerup = () => { x0 = null; const to = Math.max(0, Math.min(n, at + Math.round(dx / COL))); chip.style.transform = ''; to !== at ? shift(ids, at, to) : focusPart(p.id, at) }
+      chip.onclick = e => { if (e.detail === 0) focusPart(p.id, at) }      // keyboard
+      row.append(chip)
+    })
+    return row
+  })
+  T.append(h('div', { className: 'transport' }, h('b', {}, 'Timeline'), h('div', { className: 'keys' }, key('Previous step (←)', 'M3 2h2v12H3zM14 2v12L6 8z', () => go(-1)), key(ui.run === ui.playing ? 'Stop (Space)' : 'Play this step (Space)', ui.run === ui.playing ? 'M3 3h10v10H3z' : 'M3 1.5v13L14 8z', toggle), key('Next step (→)', 'M11 2h2v12h-2zM2 2v12l8-6z', () => go(1)), h('output', { id: 'count' })), h('div', { className: 'row' }, btn('Play all', () => play(true), { className: 'mini' }), btn('New move', newMove, { className: 'mini' }))), h('div', { className: 'grid' }, nums, rows))
+  const g = T.querySelector('.grid'); g.scrollLeft = sx; g.scrollTop = sy; playhead()
+}
+function focusPart(id, i) { ui.playing++; ui.step = i; ui.t = 1; ui.tool = null; ui.mvStep = S.doc.steps[i].id; ui.mv = startSpot(id, i); render() }
+function shift(ids, a, b) {
+  if (ids.some(id => entry(id, b))) return toast('That part already moves in that step.')
+  ui.playing++; ui.t = 1; edit(() => { const i = M.shiftMove(ids, a, b); ui.step = i; ui.tool = null; ui.mvStep = null })
+}
+const key = (title, d, onclick) => { const b = btn('', onclick, { title, 'aria-label': title }); b.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`; return b }
+const go = n => { const i = ui.step + n; if (i < 0 || i >= S.doc.steps.length) return; ui.playing++; ui.step = i; ui.t = 1; ui.tool = null; render() }
+const toggle = () => { if (ui.run === ui.playing) { ui.playing++; ui.t = 1; render() } else play(false) }
+function play(all) {
+  const my = ui.run = ++ui.playing, last = all ? S.doc.steps.length - 1 : ui.step
+  const run = i => {
+    if (ui.playing !== my) return
+    ui.step = i; ui.t = 0.9999; ui.tool = null; render(); const t0 = performance.now() + 350
+    const f = now => {
+      if (ui.playing !== my || ui.tab !== 'steps') return
+      const x = Math.max(0, Math.min(1, (now - t0) / 1200)); ui.t = Math.min(0.9999, 1 - (x < 0.5 ? 2 * x * x : 1 - (2 - 2 * x) ** 2 / 2)); drawNow(); playhead()
+      if (x < 1) requestAnimationFrame(f); else setTimeout(() => { if (ui.playing !== my) return; if (i < last) run(i + 1); else { ui.playing++; ui.t = 1; render() } }, all && i < last ? 250 : 700)
+    }
+    requestAnimationFrame(f)
+  }
+  run(all ? 0 : ui.step)
+}
+
+// ---------- pages
+let job = 0, made = null
+async function paginate() {
+  const my = ++job; clearTimeout(ui.pt)
+  $('busy').hidden = false; say('Drawing pages…')
+  try {
+    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`)); if (my !== job) return
+    made = r
+    const f = h('iframe', { title: 'Pages' }); f.srcdoc = r.html.replace('</style>', '.page{margin-bottom:22px}html,body{background:#1b1b1d!important}</style>')
+    f.style.width = r.w + 'px'; f.style.height = r.count * (r.h + 22) + 'px'
+    $('pages').replaceChildren(h('div', { className: 'sheet' }, f)); fitPages()
+    f.onload = () => {
+      const long = [...f.contentDocument.querySelectorAll('article')].filter(a => a.scrollHeight > a.clientHeight + 2 || a.querySelector('.text').getBoundingClientRect().bottom > a.getBoundingClientRect().bottom + 2).map(a => a.dataset.step)
+      $('left').querySelector('.warn')?.remove()
+      if (long.length) $('left').prepend(h('div', { className: 'warn' }, `The text is too long for the space in step ${long.join(', ')}. Shorten it or put fewer steps on each page.`))
+      window.pagesReady = my
+    }
+  } catch (e) { console.error(e); toast(e.message) } finally { if (my === job) $('busy').hidden = true }
+}
+function fitPages() {
+  const s = $('pages').firstElementChild; if (!s || !made) return
+  const k = Math.min(1, ($('stage').clientWidth - 48) / made.w); s.style.width = made.w * k + 'px'; s.style.height = made.count * (made.h + 22) * k + 'px'; s.firstElementChild.style.transform = `scale(${k})`
+}
+async function exportPDF() {
+  document.activeElement?.blur?.(); leaveDraft()
+  if (!S.doc.parts.length) return
+  if (!S.doc.steps.some(s => s.parts.length)) { toast('Save some moves or make steps first, then export.'); return setTab('steps') }
+  await busy('Making your PDF…', async () => {
+    const r = await build((n, of) => say(`Drawing step ${n} of ${of}…`)); say('Making your PDF…')
+    if (native) { const ok = await native.postMessage({ op: 'pdf', html: r.html, count: r.count, w: r.w, h: r.h, name: fileName() + '.pdf' }); if (ok) toast('PDF saved.') }
+    else { const f = h('iframe', { style: 'position:fixed;width:0;height:0;border:0' }); f.srcdoc = r.html; f.onload = () => f.contentWindow.print(); document.body.append(f) }
+  })
+  draw()
+}
+
+// ---------- panel sizes: dragged by the dividers and remembered on this Mac
+const SIZES = 'panel-sizes', VIEWER = [340, 200]      // the viewer never gets smaller than this
+let sizes = {}; try { sizes = JSON.parse(localStorage.getItem(SIZES)) || {} } catch {}
+const usual = () => innerWidth <= 1080 ? { left: 210, right: 250 } : { left: 250, right: 290 }
+function layout() {      // what was asked for, held to what fits in the window right now
+  const A = $('app'), clamp = (v, lo, hi) => Math.round(Math.max(lo, Math.min(hi, v))), d = usual(), room = A.clientWidth - VIEWER[0]
+  const right = clamp(sizes.right ?? d.right, 210, Math.max(210, room - 180)), left = clamp(sizes.left ?? d.left, 180, Math.max(180, room - right))
+  A.style.setProperty('--lw', left + 'px'); A.style.setProperty('--rw', right + 'px')
+  $('time').classList.toggle('sized', sizes.time != null); $('time').style.height = sizes.time == null ? '' : clamp(sizes.time, 90, Math.max(90, A.clientHeight - VIEWER[1])) + 'px'
+}
+const keep = () => { try { localStorage.setItem(SIZES, JSON.stringify(sizes)) } catch {} }
+for (const [id, k, panel, way] of [['sleft', 'left', 'left', 1], ['sright', 'right', 'right', -1], ['stime', 'time', 'time', -1]]) {
+  const e = $(id), flat = k === 'time', now = () => { const r = $(panel).getBoundingClientRect(); return flat ? r.height : r.width }
+  let from = null
+  const set = v => { sizes[k] = v; layout(); sizes[k] = now() }
+  e.onpointerdown = ev => { if (ev.button) return; ev.preventDefault(); from = { at: flat ? ev.clientY : ev.clientX, size: now() }; e.setPointerCapture(ev.pointerId); e.classList.add('drag') }
+  e.onpointermove = ev => { if (from) { const moved = (flat ? ev.clientY : ev.clientX) - from.at; if (moved || sizes[k] != null) set(from.size + moved * way) } }
+  e.onpointerup = e.onpointercancel = () => { from = null; e.classList.remove('drag'); keep() }
+  e.ondblclick = () => { delete sizes[k]; layout(); keep() }
+  e.onkeydown = ev => { const n = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[ev.key]; if (!n || flat !== /Up|Down/.test(ev.key)) return; ev.preventDefault(); ev.stopPropagation(); set(now() + n * 16 * way); keep() }
+}
+addEventListener('resize', layout); layout()
+
+// ---------- wiring
+function setTab(t) { ui.tab = t; ui.tool = null; ui.faces = []; ui.joined = null; ui.t = 1; ui.playing++; job++; render() }
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab))
+field($('title'), v => { S.doc.title = v }, () => { if (ui.tab === 'pages') { clearTimeout(ui.pt); ui.pt = setTimeout(paginate, 500) } })
+$('undo').onclick = undo; $('redo').onclick = redo; $('save').onclick = save; $('pdf').onclick = exportPDF
+$('open').onclick = $('choose').onclick = () => $('file').click(); $('sample').onclick = sample
+$('file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) openFiles(f) }
+$('logofile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return
+  try { const i = new Image(); i.src = URL.createObjectURL(f); await i.decode(); const k = Math.min(1, 600 / Math.max(i.width, i.height)), c = h('canvas', { width: i.width * k, height: i.height * k }); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); edit(() => { S.doc.logo = c.toDataURL('image/png') }) } catch { toast("That picture couldn't be read.") }
+}
+let depth = 0
+const hasFiles = e => e.dataTransfer?.types.includes('Files')
+addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; document.body.classList.add('drag') } })
+addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { depth = 0; document.body.classList.remove('drag') } })
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault() })
+addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); depth = 0; document.body.classList.remove('drag'); openFiles(e.dataTransfer.files) } })
+addEventListener('keydown', e => {
+  const cmd = e.metaKey || e.ctrlKey, typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)
+  if (cmd && !native) { const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo() } else if (k === 's') { e.preventDefault(); save() } else if (k === 'o') { e.preventDefault(); $('file').click() } }
+  if (cmd || typing) return
+  if (e.key === 'Escape') { if (ui.draft) return cancelDraft(); ui.tool = null; ui.faces = []; ui.joined = null; ui.sel = []; render() }
+  if (ui.tab === 'steps' && !ui.draft && S.doc.steps.length) {
+    if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); toggle() }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); go(e.key === 'ArrowLeft' ? -1 : 1) }
+  }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && ui.tab === 'arrange' && ui.sel.length) { e.preventDefault(); del() }
+})
+function fresh() { if (S.doc.parts.length && !confirm('Start a new guide? Save this one first if you want to keep it.')) return; load(M.blank(), []); ui.tab = 'arrange'; render() }
+window.app = { newMove, saveMove,  undo, redo, save, open: () => $('file').click(), pdf: exportPDF, fresh, openPending, S, ui, M, V, build, pack, openFiles }
+
+async function openPending() {      // a project double-clicked in Finder
+  const r = await fetch('pending/project').catch(() => null); if (!r?.ok) return false
+  await busy('Opening…', async () => { const x = F.unpack(await r.arrayBuffer()); load(x.doc, x.geos) }); return true
+}
+render(); $('undo').disabled = $('redo').disabled = true
+if (native) (async () => {
+  if (await openPending()) return
+  try {
+    const [a, b] = await Promise.all(['session/session.asmguide', 'session/session.json'].map(u => fetch(u).catch(() => null)))
+    if (!a?.ok) return
+    const x = F.unpack(await a.arrayBuffer()), j = b?.ok ? await b.json() : null
+    if (S.doc.parts.length) return
+    const newer = j && j.doc.parts.every(p => p.meshes.every(m => x.geos.has(m.geo))) ? j.doc : x.doc
+    if (newer.parts.length) load(newer, x.geos)
+  } catch (e) { console.error(e) }
+})()

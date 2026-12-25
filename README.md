@@ -1,0 +1,41 @@
+# Assembly Guide
+
+A Mac app that turns 3D prints into step-by-step PDF instructions. Everything stays on this Mac.
+
+1. **Put together**: open 3MF, STL or STEP files and arrange the parts as they sit when finished. *Join faces* snaps two flat faces together.
+2. **Steps**: *Make steps* works out an order and the arrows. Edit the text, tips, hardware and view of each step.
+   Each part has a start spot and an end spot, joined by an arrow. The end spot shows as a blue ghost on screen only.
+   *New move*: click a part, set its start and end spots, *Save move*. It becomes the next step. A part can move several times.
+   Shift-click parts in *Put together* to group them; a group moves as one. *Other parts shown* hides parts in one step.
+   The timeline shows every move. Drag a block to another step to reorder.
+3. **Pages**: pick 1, 2 or 4 steps per page, paper, style and cover, then *Export PDF*.
+
+Drag the dividers between panels to resize them; double-click one to reset it.
+
+Work is kept between launches. *Save* writes a project file (`.asmguide`) you can reopen.
+
+## Build
+
+    ./build.sh
+    open "Assembly Guide.app"
+
+## Where things are
+
+- `src/files.js`: reads STL, 3MF (including Bambu Studio names, colours and Assembly view positions) and STEP
+- `src/model.js`: the guide's data, step order, directions, joining faces
+- `src/scene.js`: the drawings
+- `src/pages.js`: the PDF pages
+- `src/main.js`, `ui/`: the screens (`ui/app.js` and `ui/occt-*` are generated)
+- `Sources/AssemblyGuide/main.swift`: window, menus, saving, PDF
+- Last session: `~/Library/Application Support/Assembly Guide/`
+
+## Test
+
+Uses Playwright from `../fidget-generator`, and never touches your data.
+
+    node tests/ui.cjs /tmp/out [model files...]
+    node tests/mouse.cjs /tmp/out
+    node tests/spots.cjs /tmp/out
+    node tests/groups.cjs /tmp/out
+    node tests/panels.cjs /tmp/out
+    node tests/fill.cjs /tmp/out [model files...]

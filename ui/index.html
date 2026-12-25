@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Assembly Guide</title>
+<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="style.css"></head>
+<body>
+<header id="bar">
+  <input id="title" aria-label="Guide title" placeholder="Name your guide" autocomplete="off">
+  <nav id="tabs"><button data-tab="arrange">Put together</button><button data-tab="steps">Steps</button><button data-tab="pages">Pages</button></nav>
+  <div class="row"><button id="undo" title="Undo (⌘Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button><button id="open">Open</button><button id="save">Save</button><button id="pdf" class="go">Export PDF</button></div>
+</header>
+<main id="app">
+  <aside id="left"></aside>
+  <section id="stage"><canvas id="view"></canvas><canvas id="over"></canvas><div id="banner" hidden></div><div id="tools"></div><div id="pages" hidden></div></section>
+  <aside id="right"></aside>
+  <section id="time" aria-label="Timeline" hidden></section>
+  <div class="split" id="sleft" role="separator" aria-orientation="vertical" aria-label="Resize left panel" tabindex="0"></div>
+  <div class="split" id="sright" role="separator" aria-orientation="vertical" aria-label="Resize right panel" tabindex="0"></div>
+  <div class="split" id="stime" role="separator" aria-orientation="horizontal" aria-label="Resize timeline" tabindex="0"></div>
+</main>
+<div id="empty"><div><h1>Turn your 3D prints into a step-by-step PDF</h1><p>Drop your 3MF, STL or STEP files anywhere in this window. For several STLs, drop them all at once.</p>
+  <div class="row"><button id="choose" class="go">Choose files</button><button id="sample">Try the sample box</button></div></div></div>
+<div id="busy" hidden role="status"><p></p></div><div id="toast" role="status"></div>
+<input type="file" id="file" multiple hidden accept=".3mf,.stl,.step,.stp,.asmguide"><input type="file" id="logofile" hidden accept="image/*">
+<script src="app.js"></script></body></html>
