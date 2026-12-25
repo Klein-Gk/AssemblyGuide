@@ -1,6 +1,6 @@
 // Drives the interface in WebKit. Uses Playwright from ../fidget-generator.
 // node tests/ui.cjs [output folder] [model files...]
-const { webkit } = require('../../fidget-generator/node_modules/playwright'), http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert')
+const webkit = require('../../fidget-generator/node_modules/playwright')[process.env.BROWSER || 'webkit'], http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert')
 const out = process.argv[2] || require('os').tmpdir(), files = process.argv.slice(3), ui = path.join(__dirname, '../ui')
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
 const srv = http.createServer((q, r) => { const f = path.join(ui, path.basename(q.url === '/' ? 'index.html' : q.url)); fs.existsSync(f) ? r.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f)) : r.writeHead(404).end() })

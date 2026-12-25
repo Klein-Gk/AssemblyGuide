@@ -1,6 +1,6 @@
 # Assembly Guide
 
-A Mac app that turns 3D prints into step-by-step PDF instructions. Everything stays on this Mac.
+A Mac and Windows app that turns 3D prints into step-by-step PDF instructions. Everything stays on your computer.
 
 1. **Put together**: open 3MF, STL or STEP files and arrange the parts as they sit when finished. *Join faces* snaps two flat faces together.
 2. **Steps**: *Make steps* works out an order and the arrows. Edit the text, tips, hardware and view of each step.
@@ -19,6 +19,15 @@ Work is kept between launches. *Save* writes a project file (`.asmguide`) you ca
     ./build.sh
     open "Assembly Guide.app"
 
+## Windows version
+
+Same screens in an Electron shell (`windows/`). Can be built from a Mac:
+
+    npm install
+    cd windows && npm install && npm run build
+
+The app lands in `windows/out/`. Zip that folder to share it.
+
 ## Where things are
 
 - `src/files.js`: reads STL, 3MF (including Bambu Studio names, colours and Assembly view positions) and STEP
@@ -31,11 +40,12 @@ Work is kept between launches. *Save* writes a project file (`.asmguide`) you ca
 
 ## Test
 
-Uses Playwright from `../fidget-generator`, and never touches your data.
+Uses Playwright from `../fidget-generator`, and never touches your data. Put `BROWSER=chromium` in front to test with the engine the Windows version uses.
 
     node tests/ui.cjs /tmp/out [model files...]
     node tests/mouse.cjs /tmp/out
     node tests/spots.cjs /tmp/out
+    node tests/addmove.cjs /tmp/out
     node tests/groups.cjs /tmp/out
     node tests/panels.cjs /tmp/out
     node tests/fill.cjs /tmp/out [model files...]

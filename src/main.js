@@ -5,7 +5,7 @@ import * as M from './model.js'
 import * as V from './scene.js'
 import { build, PAPER } from './pages.js'
 
-const { S } = M, $ = id => document.getElementById(id), native = window.webkit?.messageHandlers?.app
+const { S } = M, $ = id => document.getElementById(id), native = window.webkit?.messageHandlers?.app || window.nativeApp
 const h = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag)
   for (const k in props) k.startsWith('on') ? e.addEventListener(k.slice(2), props[k]) : k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k])
@@ -65,7 +65,7 @@ async function saveFile(name, u8, type) {
   if (native) return native.postMessage({ op: 'save', name, b64: await b64(u8) })
   const a = h('a', { href: URL.createObjectURL(new Blob([u8], { type })), download: name }); a.click(); return true
 }
-const fileName = () => (S.doc.title || 'Assembly guide').replace(/[/:\\]/g, '-')
+const fileName = () => (S.doc.title || 'Assembly guide').replace(/[<>:"/\\|?*]/g, '-')
 async function save() { document.activeElement?.blur?.(); leaveDraft(); const path = await busy('Saving…', () => saveFile(fileName() + '.asmguide', pack(), 'application/zip')); if (path) toast('Project saved.') }
 
 function load(doc, geos) {
@@ -245,10 +245,11 @@ function click(hit, e) {
     edit(() => { for (const m of M.matesIn(id, ui.step)) { const x = entry(m); x.dir = 'custom'; x.vec = f.normal.toArray(); delete x.start; delete x.quat } })
   } else if (ui.tab === 'steps') {
     const r = canvas.getBoundingClientRect(), end = V.pickEnd(e.clientX - r.left, e.clientY - r.top, r.width, r.height)
-    if (ui.draft && hit && !entry(hit.part.id) && !draftMoved()) return draftPart(hit.part.id)
+    if (ui.draft && hit && !ui.draft.ids.includes(hit.part.id) && !draftMoved()) return draftPart(hit.part.id)
+    if (ui.draft && ![hit?.part.id, end].some(id => ui.draft.ids.includes(id)) && hit && entry(hit.part.id)) return      // the step's other moves stay as they are
     ui.look = null
     if (hit && entry(hit.part.id)) ui.mv = startSpot(hit.part.id)
-    else if (end) ui.mv = { id: end, spot: 'end' }
+    else if (end && (!ui.draft || ui.draft.ids.includes(end))) ui.mv = { id: end, spot: 'end' }
     else { if (!ui.draft) ui.mv = null; ui.look = hit ? hit.part.id : null }      // a part that isn't moving: offer to hide it
     render()
   }
@@ -360,6 +361,7 @@ function stepPanel(R) {
       !base && h('div', { className: 'row' }, spot('Start spot', 'start'), spot('End spot', 'end'))))
   }
   if (state.moves.length) R.append(h('p', { className: 'soft' }, 'Drag the handles to place a part. The see-through blue shape is its end spot, and it isn’t printed in the PDF.'))
+  R.append(btn('Add a move to this step', () => newMove(i), { className: 'go', style: 'margin-bottom:8px' }))
   const free = M.unused()
   if (free.length) R.append(h('select', { 'aria-label': 'Add a part', onchange: e => { const v = e.target.value; if (v) edit(() => { for (const id of M.mates(v)) if (free.some(p => p.id === id)) cur().parts.push({ id, dir: 'auto' }) }) } }, h('option', { value: '' }, `Add a part (${free.length} left)…`), M.units(free.map(p => p.id)).map(u => h('option', { value: u.ids[0] }, u.group ? u.group.name : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`))))
   showList(R, state)
@@ -385,6 +387,8 @@ function showList(R, state) {
 const hide = (ids, on) => { ui.look = null; ui.playing++; ui.t = 1; edit(() => { const s = S.doc.steps[ui.step], rest = (s.hidden || []).filter(x => !ids.includes(x)); s.hidden = on ? [...rest, ...ids] : rest }) }
 /** Toolbar button for the part that was clicked but isn't moving. */
 const hideBtn = () => { const s = S.doc.steps[ui.step]; if (!ui.look || !M.part(ui.look) || s?.hidden?.includes(ui.look) || entry(ui.look)) return []; const u = { ids: M.mates(ui.look).filter(m => !entry(m)), group: M.groupOf(ui.look) }; return [btn(`Hide ${M.unitName(u)}`, () => hide(u.ids, true))] }
+/** Beside it: give that part a move in this step. */
+const moveBtn = () => { const id = ui.look; return !id || !M.part(id) || entry(id) ? [] : [btn(`Move ${M.groupOf(id)?.name || M.part(id).name}`, () => { newMove(ui.step); draftPart(id) }, { title: 'Add a move for this part to this step' })] }
 function renderTools() {
   const T = $('tools'), B = $('banner'); T.replaceChildren(); B.replaceChildren(); B.hidden = true
   const ban = (...k) => { B.hidden = false; B.append(...k) }
@@ -402,46 +406,63 @@ function renderTools() {
     draftTools(T, ban)
   } else if (ui.tab === 'steps' && S.doc.steps.length) {
     const mode = (t, m) => btn(t, () => { ui.gizmo = m; ui.t = 1; ui.playing++; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: !ui.mv })
-    T.append(mode('Move', 'translate'), mode('Turn', 'rotate'), btn(ui.snap ? 'Snap: on' : 'Snap: off', () => { ui.snap = !ui.snap; render() }, { title: 'Move in 0.5 mm and turn in 15° increments' }), ...hideBtn(), btn('See pages', () => setTab('pages'), { className: 'go' }))
+    T.append(mode('Move', 'translate'), mode('Turn', 'rotate'), btn(ui.snap ? 'Snap: on' : 'Snap: off', () => { ui.snap = !ui.snap; render() }, { title: 'Move in 0.5 mm and turn in 15° increments' }), btn('Add move to this step', () => newMove(ui.step)), ...moveBtn(), ...hideBtn(), btn('See pages', () => setTab('pages'), { className: 'go' }))
     if (ui.tool?.dir) ban('Click a flat face. The part will come in from the side that face points to.')
   }
 }
 
 // ---------- new moves: a real step that is only kept when saved
-function newMove() {
+/** With a step number the move joins that step; otherwise it becomes a new step at the end. */
+function newMove(into) {
   leaveDraft(); ui.playing++
-  const json = snapNow(), s = M.newStep(); s.view = { ...theView() }
-  ui.draft = { json, depth: past.length, back: ui.step }
-  S.doc.steps.push(s); Object.assign(ui, { step: S.doc.steps.length - 1, t: 1, tool: null, mv: null, mvStep: s.id, gizmo: 'translate' }); render()
+  const json = snapNow(), joins = Number.isInteger(into) && !!S.doc.steps[into]
+  ui.draft = { json, depth: past.length, back: ui.step, into: joins ? into : null, ids: [], extra: false }
+  if (!joins) { const s = M.newStep(); s.view = { ...theView() }; S.doc.steps.push(s) }
+  const step = joins ? into : S.doc.steps.length - 1
+  Object.assign(ui, { step, t: 1, tool: null, mv: null, mvStep: S.doc.steps[step].id, look: null, gizmo: 'translate' }); render()
 }
 function draftPart(id) {      // starts and ends where the part is now, until one of them is dragged
-  const s = S.doc.steps[ui.step]; s.parts = []; M.settle()
-  s.parts = M.mates(id).map(id => ({ id, dir: 'auto', start: [0, 0, 0] })); s.hidden = s.hidden.filter(x => !M.mates(id).includes(x)); M.settle(); past.length = Math.min(past.length, ui.draft.depth)
-  ui.mv = { id, spot: 'start' }; ui.mvStep = s.id; render()
+  const d = ui.draft, ids = [...M.mates(id)], view = { ...theView() }
+  if (d.extra) { S.doc.steps.splice(ui.step, 1); ui.step = d.into; d.extra = false }
+  else { const s = S.doc.steps[ui.step]; s.parts = s.parts.filter(x => !d.ids.includes(x.id)) }
+  M.settle()
+  if (d.into != null && ids.some(id => entry(id))) {      // it already moves in this step, so this move comes right after
+    const s = M.newStep(); s.view = view; s.hidden = [...(S.doc.steps[ui.step].hidden || [])]; S.doc.steps.splice(++ui.step, 0, s); d.extra = true
+  }
+  const s = S.doc.steps[ui.step], xs = ids.map(id => ({ id, dir: 'auto', start: [0, 0, 0], end: spotAt(id, ui.step) }))
+  s.parts.push(...xs); s.hidden = (s.hidden || []).filter(x => !ids.includes(x)); s.apart = true; d.ids = ids; M.settle(); past.length = Math.min(past.length, d.depth)
+  ui.mv = { id, spot: 'start' }; ui.mvStep = s.id; ui.look = null; render()
 }
-const draftMoved = () => (S.doc.steps[ui.step]?.parts || []).some(x => Math.hypot(...x.start) > 0.01 || (x.quat && new THREE.Quaternion(...x.quat).angleTo(new THREE.Quaternion(...M.endOf(x).quat)) > 0.001))
+/** Where a part is at step i. If it only comes in later: where that later move starts, so the two follow on. */
+function spotAt(id, i) {
+  const p = M.part(id), was = M.standing(p, i); if (was) return { pos: [...was.pos], quat: [...was.quat] }
+  const k = S.doc.steps.findIndex((s, j) => j >= i && s.parts.some(x => x.id === id)), m = M.stepState(k).moves.find(m => m.p.id === id)
+  return m ? { pos: m.p.pos.map((v, n) => v + m.off.getComponent(n)), quat: [...(m.quat || m.p.quat)] } : { ...M.endOf(entry(id, k)) }
+}
+const drafted = () => (S.doc.steps[ui.step]?.parts || []).filter(x => ui.draft.ids.includes(x.id))
+const draftMoved = () => drafted().some(x => Math.hypot(...x.start) > 0.01 || (x.quat && new THREE.Quaternion(...x.quat).angleTo(new THREE.Quaternion(...M.endOf(x).quat)) > 0.001))
 function saveMove() {
-  const s = S.doc.steps[ui.step], x = s.parts[0]
-  if (!x) return toast('Click the part that moves first.')
+  const xs = drafted(), added = ui.draft.into != null && !ui.draft.extra
+  if (!xs.length) return toast('Click the part that moves first.')
   if (!draftMoved()) return toast('Drag the start spot or the end spot first, so there’s a move to save.')
   const follows = x => {      // starts exactly where an earlier move left it
     const was = M.standing(M.part(x.id), ui.step), end = M.endOf(x)
     return S.doc.steps.slice(0, ui.step).some(o => o.parts.some(y => y.id === x.id)) && was.pos.every((v, i) => Math.abs(v - end.pos[i] - x.start[i]) < 0.01) && Q4(was.quat).angleTo(Q4(x.quat || end.quat)) < 0.001
   }
-  if (s.parts.every(follows)) for (const o of s.parts) { delete o.start; delete o.quat }      // keep following wherever it was left
-  past.length = ui.draft.depth; pushUndo(ui.draft.json); ui.draft = null; M.settle(); changed(); render(); toast(`Saved as step ${ui.step + 1}.`)
+  if (xs.every(follows)) for (const o of xs) { delete o.start; delete o.quat }      // keep following wherever it was left
+  past.length = ui.draft.depth; pushUndo(ui.draft.json); ui.draft = null; M.settle(); changed(); render(); toast(added ? `Added to step ${ui.step + 1}.` : `Saved as step ${ui.step + 1}.`)
 }
 function cancelDraft() { const d = ui.draft; ui.draft = null; past.length = d.depth; S.doc = JSON.parse(d.json); Object.assign(ui, { step: Math.min(d.back, Math.max(0, S.doc.steps.length - 1)), mv: null, mvStep: null, t: 1 }); render() }
 function leaveDraft() { if (ui.draft) draftMoved() ? saveMove() : cancelDraft() }
-const spotBtn = (t, spot) => btn(t, () => { ui.mv = { id: S.doc.steps[ui.step].parts[0].id, spot }; render() }, { className: ui.mv?.spot === spot ? 'on' : '', disabled: !S.doc.steps[ui.step].parts.length })
+const spotBtn = (t, spot) => btn(t, () => { ui.mv = { id: ui.draft.ids[0], spot }; render() }, { className: ui.mv?.spot === spot ? 'on' : '', disabled: !ui.draft.ids.length })
 function draftTools(T, ban) {
-  const none = !S.doc.steps[ui.step].parts.length, mode = (t, m) => btn(t, () => { ui.gizmo = m; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: none })
+  const none = !ui.draft.ids.length, mode = (t, m) => btn(t, () => { ui.gizmo = m; render() }, { className: ui.gizmo === m ? 'on' : '', disabled: none })
   T.append(spotBtn('1. Start spot', 'start'), spotBtn('2. End spot', 'end'), h('span', { style: 'width:14px' }), mode('Move', 'translate'), mode('Turn', 'rotate'), h('span', { style: 'width:14px' }), ...hideBtn(), btn('Cancel', cancelDraft), btn('Save move', saveMove, { className: 'go', disabled: none }))
-  ban(none ? 'Click the part that moves.' : ui.mv?.spot === 'end' ? 'Drag the part to where it ends up. The arrow points here, and the blue shape isn’t printed.' : 'Drag the part to where it starts. Then choose End spot, or save if the end is already right.')
+  ban(none ? (ui.draft.into != null ? `Click the part to move in step ${ui.step + 1}.` : 'Click the part that moves.') : ui.mv?.spot === 'end' ? 'Drag the part to where it ends up. The arrow points here, and the blue shape isn’t printed.' : 'Drag the part to where it starts. Then choose End spot, or save if the end is already right.')
 }
 function draftPanel(R) {
-  const s = S.doc.steps[ui.step], x = s.parts[0], ks = M.kinds()
-  R.append(h('h2', {}, 'New move'), h('label', { className: 'f' }, h('span', {}, 'Part'), h('select', { onchange: e => e.target.value && draftPart(e.target.value) }, h('option', { value: '' }, 'Choose a part or group…'), M.units(S.doc.parts.map(p => p.id)).map(u => h('option', { value: u.ids[0], selected: u.ids.includes(x?.id) }, u.group ? `${u.group.name} (${u.ids.length} parts)` : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`)))))
+  const s = S.doc.steps[ui.step], d = ui.draft, x = drafted()[0], ks = M.kinds(), busyIds = d.into == null ? [] : S.doc.steps[d.into].parts.map(o => o.id).filter(id => d.extra || !d.ids.includes(id))
+  R.append(h('h2', {}, d.into == null ? 'New move' : d.extra ? `New step ${ui.step + 1}` : `Add a move to step ${ui.step + 1}`), d.extra ? h('p', { className: 'soft' }, `This part already moves in step ${d.into + 1}, so its next move gets its own step right after.`) : '', h('label', { className: 'f' }, h('span', {}, 'Part'), h('select', { onchange: e => e.target.value && draftPart(e.target.value) }, h('option', { value: '' }, 'Choose a part or group…'), M.units(S.doc.parts.map(p => p.id)).map(u => h('option', { value: u.ids[0], selected: u.ids.includes(x?.id) }, (u.group ? `${u.group.name} (${u.ids.length} parts)` : `${M.kindOf(ks, u.ids[0]).label}  ${M.unitName(u)}`) + (u.ids.some(id => busyIds.includes(id)) ? ' (again, as the next step)' : ''))))))
   if (!x) return showList(R, M.stepState(ui.step))
   showList(R, M.stepState(ui.step))
   R.append(h('label', { className: 'f' }, h('span', {}, 'Instruction'), field(h('textarea', { value: s.note ?? '', placeholder: 'Leave empty for automatic text' }), v => { S.doc.steps[ui.step].note = v || null })),
@@ -599,6 +620,7 @@ async function openPending() {      // a project double-clicked in Finder
   const r = await fetch('pending/project').catch(() => null); if (!r?.ok) return false
   await busy('Opening…', async () => { const x = F.unpack(await r.arrayBuffer()); load(x.doc, x.geos) }); return true
 }
+if (!/Mac/.test(navigator.platform)) for (const b of document.querySelectorAll('[title*="⌘"]')) b.title = b.title.replace('⇧⌘Z', 'Ctrl+Y').replace('⌘', 'Ctrl+')
 render(); $('undo').disabled = $('redo').disabled = true
 if (native) (async () => {
   if (await openPending()) return

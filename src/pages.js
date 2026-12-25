@@ -59,7 +59,8 @@ export async function build(progress = () => {}) {
 const CSS = (W, H, accent, paper) => `
 @page{size:${paper === 'a4' ? 'A4' : 'letter'};margin:0}
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{width:${W}px;background:#fff;color:#1a1a1a;font:15px/1.45 "Avenir Next","Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+@media print{.page{height:${H - 1}px!important}}
+html,body{width:${W}px;background:#fff;color:#1a1a1a;font:15px/1.45 "Avenir Next","Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .page{position:relative;width:${W}px;height:${H}px;padding:56px;overflow:hidden;break-after:page;background:#fff}
 .page:last-of-type{break-after:auto}
 img{display:block}

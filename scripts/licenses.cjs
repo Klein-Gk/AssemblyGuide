@@ -10,7 +10,7 @@ const used = [
 ]
 const line = '='.repeat(78)
 const out = ['Assembly Guide includes the open-source software below, unmodified. Thank you to its authors.',
-  'The STEP reader is a separate, replaceable file: Contents/Resources/ui/occt-import-js.wasm (with occt-import-js.js).', '']
+  'The STEP reader is a separate, replaceable file: ui/occt-import-js.wasm (with occt-import-js.js) in the app\'s resources.', '']
 for (const [name, what, url, files] of used) {
   const v = JSON.parse(fs.readFileSync(path.join(root, name, 'package.json'))).version
   out.push(line, `${name} ${v}: ${what}`, url, line, '', ...files.map(f => fs.readFileSync(path.join(root, name, f), 'utf8').trim()), '')

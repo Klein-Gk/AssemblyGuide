@@ -1,0 +1,14 @@
+{
+  "name": "assembly-guide-windows",
+  "productName": "Assembly Guide",
+  "private": true,
+  "version": "1.0.0",
+  "main": "main.cjs",
+  "scripts": {
+    "build": "node build.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

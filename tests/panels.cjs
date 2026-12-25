@@ -1,5 +1,5 @@
 // Resizing the panels: drag, limits, reset, small windows, and sizes kept after a reload.
-const { webkit } = require('../../fidget-generator/node_modules/playwright'), path = require('path'), assert = require('assert'), http = require('http'), fs = require('fs')
+const webkit = require('../../fidget-generator/node_modules/playwright')[process.env.BROWSER || 'webkit'], path = require('path'), assert = require('assert'), http = require('http'), fs = require('fs')
 const out = process.argv[2] || require('os').tmpdir(), ui = path.join(__dirname, '../ui'), T = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
 const srv = http.createServer((q, r) => { const f = path.join(ui, path.basename(q.url === '/' ? 'index.html' : q.url)); fs.existsSync(f) ? r.writeHead(200, { 'content-type': T[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f)) : r.writeHead(404).end() })
 srv.listen(0, async () => {

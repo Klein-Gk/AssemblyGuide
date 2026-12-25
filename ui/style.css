@@ -2,7 +2,7 @@
 :root{color-scheme:dark;--ink:#e6e6e8;--soft:#9b9ba1;--line:#111113;--edge:#4a4a4f;--panel:#262628;--deep:#1b1b1d;--raise:#3a3a3e;--field:#19191b;--view:#2f2f32;--blue:#3d7fd9;--pick:#ffcf33;--accent:#d9472b}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{display:flex;flex-direction:column;background:var(--deep);color:var(--ink);font:13px/1.4 -apple-system,"Helvetica Neue",Helvetica,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-font-smoothing:antialiased}
+body{display:flex;flex-direction:column;background:var(--deep);color:var(--ink);font:13px/1.4 -apple-system,"Segoe UI","Helvetica Neue",Helvetica,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
 button{border:1px solid var(--line);background:linear-gradient(#47474c,#3a3a3e);box-shadow:inset 0 1px #ffffff14;border-radius:5px;padding:4px 10px;cursor:pointer;white-space:nowrap}
 button:hover:not(:disabled){background:linear-gradient(#54545a,#46464b)}button:active:not(:disabled){background:#303034}button:disabled{opacity:.4;cursor:default}
@@ -41,7 +41,7 @@ label.f{display:block;margin-bottom:11px}label.f>span{display:block;margin-botto
 .warn,#banner{background:#4a3f14;border:1px solid #8d7621;color:#fff1bd;border-radius:7px;padding:8px 11px}.warn{margin-bottom:10px;font-size:12px}
 /* viewer */
 #stage{position:relative;overflow:hidden;background:var(--view)}#stage canvas{position:absolute;left:0;top:0;width:100%;height:calc(100% - 42px)}#over{pointer-events:none}#view{touch-action:none;outline:0}#view.picking{cursor:crosshair}
-#tools{position:absolute;left:0;right:0;bottom:0;height:42px;display:flex;gap:6px;justify-content:center;align-items:center;padding:0 10px;background:var(--panel);border-top:1px solid var(--line);overflow-x:auto}#tools button{flex:none}
+#tools{position:absolute;left:0;right:0;bottom:0;height:42px;display:flex;gap:6px;justify-content:safe center;align-items:center;padding:0 10px;background:var(--panel);border-top:1px solid var(--line);overflow-x:auto}#tools button{flex:none}
 #banner{position:absolute;top:10px;left:12px;right:12px;margin:auto;max-width:600px;width:fit-content;box-shadow:0 4px 14px #0006}#banner .row{margin-top:8px}
 #pages{position:absolute;inset:0;overflow:auto;background:var(--deep);padding:22px 0}#pages iframe{display:block;border:0;background:var(--deep);transform-origin:0 0}#pages .sheet{margin:0 auto;overflow:hidden}
 /* timeline */

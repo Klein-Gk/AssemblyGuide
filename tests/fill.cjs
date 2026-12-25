@@ -1,6 +1,6 @@
 // Pictures in the PDF must fill their space, whatever the zoom on screen, and never cut anything off.
 // node tests/fill.cjs [output folder] [model files...]
-const { webkit } = require('../../fidget-generator/node_modules/playwright'), path = require('path'), assert = require('assert'), http = require('http'), fs = require('fs')
+const webkit = require('../../fidget-generator/node_modules/playwright')[process.env.BROWSER || 'webkit'], path = require('path'), assert = require('assert'), http = require('http'), fs = require('fs')
 const out = process.argv[2] || require('os').tmpdir(), files = process.argv.slice(3), ui = path.join(__dirname, '../ui'), T = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
 const srv = http.createServer((q, r) => { const f = path.join(ui, path.basename(q.url === '/' ? 'index.html' : q.url)); fs.existsSync(f) ? r.writeHead(200, { 'content-type': T[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f)) : r.writeHead(404).end() })
 srv.listen(0, async () => {
@@ -21,7 +21,8 @@ srv.listen(0, async () => {
         }, [per, paper])
         for (const [kind, fill, edge] of r.res) { assert(fill >= (kind === 'pic' ? 0.78 : 0.9), `${kind} fills only ${fill} (${per} per page, ${f || 'sample'})`); assert(edge >= 1, `${kind} is cut off (${per} per page, ${f || 'sample'})`) }
         // nothing may overflow its cell or page
-        const q = await b.newPage({ viewport: { width: 820, height: 1130 } }); await q.setContent(r.html); const bad = await q.evaluate(() => [...document.querySelectorAll('article,.page')].filter(e => e.scrollHeight > e.clientHeight + 2).length); if (paper === 'letter') await q.screenshot({ path: path.join(out, `fill${n}-${per}.png`), fullPage: true }); await q.close(); assert.equal(bad, 0, `text cut off (${per} per page, ${paper})`)
+        const q = await b.newPage({ viewport: { width: 820, height: 1130 } }); await q.setContent(r.html); const bad = await q.evaluate(() => [...document.querySelectorAll('article,.page')].filter(e => e.scrollHeight > e.clientHeight + 2).length); if (paper === 'letter') await q.screenshot({ path: path.join(out, `fill${n}-${per}.png`), fullPage: true }); const count = () => [...document.querySelectorAll('article,.page')].filter(e => e.scrollHeight > e.clientHeight + 2).length
+        await q.setContent(r.html.replace('"Avenir Next","Segoe UI","Helvetica Neue",', '')); const other = await q.evaluate(count); await q.close(); assert.equal(bad, 0, `text cut off (${per} per page, ${paper})`); assert.equal(other, 0, `text cut off with other fonts (${per} per page, ${paper})`)
         if (paper === 'letter') console.log(f ? path.basename(f) : 'sample', per + '/page', r.res.filter(x => x[0] === 'pic').map(x => x[1]).join(' '))
       }
     }

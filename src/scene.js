@@ -157,7 +157,7 @@ function overlay(ctx, st, w, h, k, t, dark) {
     if (dark) { ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 3.4 * k; ctx.beginPath(); ctx.moveTo(cx + (x - cx) * 0.35, cy + (y - cy) * 0.35); ctx.lineTo(x, y); ctx.stroke() }
     ctx.strokeStyle = dark ? '#f2f2f2' : '#1a1a1a'; ctx.lineWidth = 1.3 * k; ctx.beginPath(); ctx.moveTo(cx + (x - cx) * 0.35, cy + (y - cy) * 0.35); ctx.lineTo(x, y); ctx.stroke()
     ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke()
-    ctx.fillStyle = '#1a1a1a'; ctx.font = `700 ${13 * k}px "Avenir Next", Helvetica, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(kind.label, x, y + 0.7 * k)
+    ctx.fillStyle = '#1a1a1a'; ctx.font = `700 ${13 * k}px "Avenir Next", "Segoe UI", Helvetica, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(kind.label, x, y + 0.7 * k)
   }
 }
 
