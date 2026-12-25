@@ -1,7 +1,7 @@
 {
   "name": "assembly-guide",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "bundle": "esbuild src/main.js --bundle --minify --format=iife --outfile=ui/app.js && cp node_modules/occt-import-js/dist/occt-import-js.js node_modules/occt-import-js/dist/occt-import-js.wasm ui/",
