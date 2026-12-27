@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         p.beginSheetModal(for: window) { r in
             guard r == .OK, let u = p.url else { return reply(false, nil) }
             write(u)
-            if u.pathExtension == "pdf" { NSWorkspace.shared.open(u) }
+            if ["pdf", "mp4"].contains(u.pathExtension) { NSWorkspace.shared.open(u) }
         }
     }
 
@@ -199,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc private func openFile() { web.evaluateJavaScript("app.open(); 0") }
     @objc private func saveFile() { js("app.save()") }
     @objc private func export() { js("app.pdf()") }
+    @objc private func exportVideo() { js("app.video()") }
     @objc private func licenses() { NSWorkspace.shared.open(Bundle.main.resourceURL!.appendingPathComponent("Open Source Licenses.txt")) }
     @objc private func undoEdit() { js("app.undo()") }
     @objc private func redoEdit() { js("app.redo()") }
@@ -209,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.keyEquivalentModifierMask = mods; if mine { i.target = self }; return i
         }
         menu("Assembly Guide", [item("About Assembly Guide", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), item("Open Source Licenses", #selector(licenses), mine: true), .separator(), item("Hide Assembly Guide", #selector(NSApplication.hide(_:)), "h"), .separator(), item("Quit Assembly Guide", #selector(NSApplication.terminate(_:)), "q")])
-        menu("File", [item("New Project", #selector(new), "n", mine: true), item("Open or Add Files…", #selector(openFile), "o", mine: true), .separator(), item("Save Project…", #selector(saveFile), "s", mine: true), item("Export PDF…", #selector(export), "e", mine: true), .separator(), item("Close", #selector(NSWindow.performClose(_:)), "w")])
+        menu("File", [item("New Project", #selector(new), "n", mine: true), item("Open or Add Files…", #selector(openFile), "o", mine: true), .separator(), item("Save Project…", #selector(saveFile), "s", mine: true), item("Export PDF…", #selector(export), "e", mine: true), item("Export Video…", #selector(exportVideo), "e", [.command, .shift], mine: true), .separator(), item("Close", #selector(NSWindow.performClose(_:)), "w")])
         menu("Edit", [item("Undo", #selector(undoEdit), "z", mine: true), item("Redo", #selector(redoEdit), "z", [.command, .shift], mine: true), .separator(), item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
         NSApp.mainMenu = main

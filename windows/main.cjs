@@ -33,11 +33,11 @@ async function serve(req) {
 
 async function save(buf, name) {
   if (testing) { const f = path.join(data, name); fs.writeFileSync(f, buf); return f }
-  const ext = path.extname(name).slice(1), kind = ext === 'pdf' ? 'PDF' : 'Assembly Guide project'
+  const ext = path.extname(name).slice(1), kind = ext === 'pdf' ? 'PDF' : ext === 'mp4' ? 'MP4 video' : 'Assembly Guide project'
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), name), filters: [{ name: kind, extensions: [ext] }] })
   if (r.canceled || !r.filePath) return false
   await fs.promises.writeFile(r.filePath, buf)
-  if (ext === 'pdf') shell.openPath(r.filePath)
+  if (ext === 'pdf' || ext === 'mp4') shell.openPath(r.filePath)
   return r.filePath
 }
 async function pdf(m) {
@@ -74,7 +74,7 @@ ipcMain.handle('app', async (e, m) => {
 function menu() {
   const item = (label, accelerator, code) => ({ label, accelerator, click: () => js(code) })
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: '&File', submenu: [item('New Project', 'CmdOrCtrl+N', 'app.fresh()'), item('Open or Add Files…', 'CmdOrCtrl+O', 'app.open()'), { type: 'separator' }, item('Save Project…', 'CmdOrCtrl+S', 'app.save()'), item('Export PDF…', 'CmdOrCtrl+E', 'app.pdf()'), { type: 'separator' }, { role: 'quit', label: 'Exit' }] },
+    { label: '&File', submenu: [item('New Project', 'CmdOrCtrl+N', 'app.fresh()'), item('Open or Add Files…', 'CmdOrCtrl+O', 'app.open()'), { type: 'separator' }, item('Save Project…', 'CmdOrCtrl+S', 'app.save()'), item('Export PDF…', 'CmdOrCtrl+E', 'app.pdf()'), item('Export Video…', 'CmdOrCtrl+Shift+E', 'app.video()'), { type: 'separator' }, { role: 'quit', label: 'Exit' }] },
     { label: '&Edit', submenu: [item('Undo', 'CmdOrCtrl+Z', 'app.undo()'), item('Redo', 'CmdOrCtrl+Y', 'app.redo()'), { ...item('Redo', 'CmdOrCtrl+Shift+Z', 'app.redo()'), visible: false, acceleratorWorksWhenHidden: true }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: '&View', submenu: [{ role: 'togglefullscreen', label: 'Full Screen' }] },
     { label: '&Help', submenu: [{ label: 'Open Source Licenses', click: () => shell.openPath(path.join(__dirname, 'Open Source Licenses.txt')) }, { label: 'About Assembly Guide', click: () => dialog.showMessageBox(win, { title: 'About', message: 'Assembly Guide', detail: `Version ${require('./package.json').version}` }) }] }

@@ -16,7 +16,7 @@ srv.listen(0, async () => {
   try {
     await p.goto(`http://localhost:${srv.address().port}/`); await p.click('#homenew'); await p.evaluate(() => app.sample(true)); await wait(200); await wait(700)
     await p.click('[data-tab=words]'); await idle(); assert.equal(await order(), 'Cover,Parts,Steps 1 to 2,Steps 3 to 4'); assert.equal(await inPage('.page').count(), 4, 'the real pages'); await shot('o1-pages')
-    assert.deepEqual(await p.locator('#tabs button').allTextContents(), ['Put together', 'Steps', 'Words & pictures', 'Pages'])
+    assert.deepEqual(await p.locator('#tabs button').allTextContents(), ['Put together', 'Steps', 'Words & pictures', 'Pages', 'Animation'])
     await p.setViewportSize({ width: 960, height: 600 }); await wait(200); assert(await ev(() => { const r = [...document.querySelectorAll('#bar>*')].map(e => e.getBoundingClientRect()); return r.every((a, i) => a.right <= innerWidth && (!i || a.left >= r[i - 1].right)) }), 'top bar fits'); await p.setViewportSize({ width: 1360, height: 860 }); await wait(200)
     // the page list follows scrolling, by wheel, both ways; clicking it goes to the page
     const lit = () => p.locator('#left [data-sheet].on').allTextContents(), roll = async dy => { await p.mouse.move(660, 450); await p.mouse.wheel(0, dy); await wait(200) }

@@ -62,9 +62,10 @@ function draw({ r, t }, w, h, line, withExtras) {     // w and h in device pixel
 const stage = new Map()
 const mats = new Map()
 const material = c => { if (!mats.has(c)) mats.set(c, new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide })); return mats.get(c) }
-function paint(c, mode) {      // mode: new, old, picked
+function paint(c, mode, hot) {      // mode: new, old, plain, or film with hot from 0 (already there) to 1 (new)
   const look = S.doc.look, k = new THREE.Color(c), h = {}
-  if (mode === 'plain' && look !== 'line') {}
+  if (mode === 'film') { if (look === 'line') k.set('#ffffff'); else if (look === 'highlight') k.set('#dcdcd8').lerp(new THREE.Color(S.doc.accent), Math.round(hot * 12) / 12) }
+  else if (mode === 'plain' && look !== 'line') {}
   else if (look === 'line') k.set(mode !== 'old' ? '#ffffff' : '#f1f1ef')
   else if (look === 'highlight') k.set(mode === 'new' ? S.doc.accent : '#dcdcd8')
   k.getHSL(h, THREE.SRGBColorSpace); if (h.l < 0.3) k.setHSL(h.h, h.s, 0.3, THREE.SRGBColorSpace)   // keep black parts readable against the ink
@@ -89,10 +90,10 @@ export function object(p) {
 /** items: [{ p, off?, mode }]. Anything not listed is hidden. */
 function pose(items) {
   for (const g of stage.values()) g.visible = false
-  items.forEach(({ p, off, mode }, i) => {
-    const g = object(p); g.visible = true
+  items.forEach(({ p, off, mode, hot, scale = 1 }, i) => {
+    const g = object(p); g.visible = scale > 0.001; g.scale.setScalar(Math.max(scale, 0.001))
     g.position.set(...p.pos); g.quaternion.set(...p.quat); if (off) g.position.add(off)
-    g.children.forEach((o, j) => { o.material = paint(p.meshes[j].color, mode); o.userData.gid = ((mode === 'old' ? 130 : 1) + (i % 120)) / 255 })
+    g.children.forEach((o, j) => { o.material = paint(p.meshes[j].color, mode, hot); o.userData.gid = ((mode === 'old' ? 130 : 1) + (i % 120)) / 255 })
     g.updateMatrixWorld(true)
   })
 }
@@ -125,8 +126,11 @@ export function aim(m, v, w, h, margin = 1.14, pad) {
   const c = m.b.getCenter(new THREE.Vector3()), s = m.b.getSize(new THREE.Vector3())
   const hh = pad ? Math.max(s.y / 2 * h / (h - 2 * pad[1]), s.x / 2 * h / (w - 2 * pad[0]), 0.01) / v.zoom : Math.max(s.y / 2, s.x / 2 * h / w, 0.5) * margin / v.zoom
   c.x += v.px * hh; c.y += v.py * hh
-  const far = s.length() * 2 + 100
-  camera.left = -hh * w / h; camera.right = hh * w / h; camera.top = hh; camera.bottom = -hh; camera.near = 0; camera.far = far * 2
+  from(m, c, hh, w / h, s.length() * 2 + 100)
+}
+/** Points the camera. c is what it looks at, measured along the view's own three directions; hh is half the height it takes in. */
+function from(m, c, hh, wide, far) {
+  camera.left = -hh * wide; camera.right = hh * wide; camera.top = hh; camera.bottom = -hh; camera.near = 0; camera.far = far * 2
   camera.position.set(0, 0, 0).addScaledVector(m.right, c.x).addScaledVector(m.up, c.y).addScaledVector(m.d, c.z + far)
   camera.up.copy(m.up); camera.lookAt(camera.position.clone().sub(m.d)); camera.updateProjectionMatrix(); camera.updateMatrixWorld(true)
   sun.position.copy(m.d).addScaledVector(m.right, -0.55).addScaledVector(m.up, 0.75); sun.target.position.set(0, 0, 0)
@@ -168,7 +172,7 @@ const items = (st, t = 1) => [
   ...st.before.map(p => ({ p, mode: 'old' })), ...st.base.map(p => ({ p, mode: 'new' })),
   ...st.moves.map(m => ({ p: turned(m, t), off: m.off.clone().multiplyScalar(t), mode: 'new' }))
 ]
-export const allItems = () => S.doc.parts.map(p => ({ p, mode: 'plain' }))
+export const allItems = (ps = S.doc.parts) => ps.map(p => ({ p, mode: 'plain' }))
 /** A step's own view if it was turned by hand; otherwise the shared one, swung round when the part would come in from behind. */
 export function viewOf(i) {
   const s = S.doc.steps[i], v = S.doc.view
@@ -183,14 +187,14 @@ export function viewOf(i) {
 /** what: { step, t } or { arrange: true, frame } */
 export function show(what, canvas, over, view, frame) {
   const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return
-  const dpr = window.devicePixelRatio || 1, ctx = over.getContext('2d')
+  const dpr = window.devicePixelRatio || 1, ctx = over.getContext('2d'); live.r.setClearColor(VIEW_BG)
   over.width = w * dpr; over.height = h * dpr
   if (what.step != null) {
     const st = stepState(what.step), it = items(st, what.t ?? 1)
     frame ||= measure(items(st), view, tips(st)); ghosts(what.t === 1 ? st.moves : [])
     pose(it); aim(frame, view, w, h, 1.36); draw(live, w * dpr, h * dpr, dpr * 0.75, true)
     ctx.scale(dpr, dpr); overlay(ctx, st, w, h, 1.15, what.t ?? 1, true)
-  } else { ghosts([]); pose(allItems()); aim(frame, view, w, h, 1.3); draw(live, w * dpr, h * dpr, dpr * 0.75, true) }
+  } else { ghosts([]); pose(allItems(what.parts)); aim(frame, view, w, h, 1.3); draw(live, w * dpr, h * dpr, dpr * 0.75, true) }
   return frame
 }
 
@@ -204,9 +208,50 @@ function snap(it, v, w, h, k, st, pad, dark) {      // always fills the picture,
   return c.toDataURL('image/jpeg', 0.92)
 }
 export const shotStep = (i, w, h, k = 2, dark) => { const st = stepState(i), v = viewOf(i), r = Math.max(0.85, Math.min(1.25, w / 420)) * 11; return snap(items(st), S.doc.steps[i].closeup ? v : { ...v, zoom: 1, px: 0, py: 0 }, Math.round(w), Math.round(h), k, k > 1 || w > 200 ? st : null, S.doc.labels ? [r * 2.6, r * 0.7] : [6, 6], dark) }
-export const shotAll = (w, h, k = 2) => snap(allItems(), { ...S.doc.view, zoom: 1, px: 0, py: 0 }, Math.round(w), Math.round(h), k, null, [3, 3])
+export const shotAll = (w, h, k = 2, ps, dark) => snap(allItems(ps), { ...S.doc.view, zoom: 1, px: 0, py: 0 }, Math.round(w), Math.round(h), k, null, [3, 3], dark)
 export const shotPart = (p, w, h, k = 2, dark) => {
   return snap([{ p: { ...p, pos: [0, 0, 0] }, mode: 'plain' }], VIEW, w, h, k, null, [3, 3], dark)
+}
+
+// ---------- frames of the film
+/** Draws one frame. On screen the parts go to the viewer and the words to the canvas above it; for the file, both go into ctx. */
+export function drawFilm(f, ctx, W, H, file) {
+  const to = file ? off : live, k = file ? 2 : 1; to.r.setClearColor(f.dark ? VIEW_BG : 0xffffff)
+  if (f.cam) {
+    const d = viewDir(f.cam), right = new THREE.Vector3(Math.cos(f.cam.az), Math.sin(f.cam.az), 0), m = { d, right, up: d.clone().cross(right) }, c = f.cam.c
+    from(m, new THREE.Vector3(c.dot(m.right), c.dot(m.up), c.dot(d)), f.cam.hh, W / H, f.cam.far)
+  }
+  pose(f.items.map(o => ({ p: { ...o.p, pos: o.pos.toArray(), quat: o.quat.toArray() }, mode: 'film', hot: o.hot, scale: o.scale }))); draw(to, W * k, H * k, Math.max(1, Math.min(W, H) * k / 720), false)
+  if (file) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(off.r.domElement, 0, 0, W, H) } else ctx.clearRect(0, 0, W, H)
+  words(ctx, f, W, H)
+}
+/** A small picture of a frame, for the timeline. */
+export function filmThumb(f, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; drawFilm(f, c.getContext('2d'), w, h, true); return c.toDataURL('image/jpeg', 0.85)
+}
+const FONT = '"Avenir Next", "Segoe UI", Helvetica, sans-serif'
+/** Breaks text into lines that fit, making it smaller if it would need more than `most` lines. */
+function lines(ctx, text, weight, size, wide, most) {
+  for (let s = size; ; s *= 0.92) {
+    ctx.font = `${weight} ${s}px ${FONT}`; const out = []
+    for (const par of text.split('\n')) { let l = ''; for (const w of par.trim().split(/\s+/)) { const n = l ? l + ' ' + w : w; if (l && ctx.measureText(n).width > wide) { out.push(l); l = w } else l = n } if (l) out.push(l) }
+    if ((out.length <= most && out.every(l => ctx.measureText(l).width <= wide)) || s < size * 0.35) return { out: out.slice(0, Math.floor(most * size / s)), s, font: ctx.font }
+  }
+}
+function words(ctx, f, W, H) {
+  const k = Math.min(W, H) / 1080, main = f.dark ? '#f4f4f4' : '#1a1a1a', soft = f.dark ? '#b9b9be' : '#5c5c62'; if (!(f.alpha > 0) || !(f.card || f.text)) return
+  ctx.save(); ctx.globalAlpha = Math.min(1, f.alpha); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+  const put = (t, y) => { ctx.font = t.font; for (const l of t.out) { ctx.fillText(l, W / 2, y + t.s * 0.62); y += t.s * 1.25 } return y }
+  if (f.card) {
+    const t = lines(ctx, f.card.title, 700, 92 * k, W * 0.82, 4), sub = f.card.sub && lines(ctx, f.card.sub, 500, 40 * k, W * 0.82, 2), tall = t.out.length * t.s * 1.25 + (sub ? 34 * k + sub.out.length * sub.s * 1.25 : 0)
+    ctx.fillStyle = main; const y = put(t, (H - tall) / 2); if (sub) { ctx.fillStyle = soft; put(sub, y + 34 * k) }
+  } else if (f.text.note || f.text.more) {
+    const top = H * 0.785, r = 25 * k, note = lines(ctx, f.text.note || '', 600, 37 * k, W * 0.86, 2), more = f.text.more && lines(ctx, f.text.more, 500, 27 * k, W * 0.86, 1)
+    ctx.fillStyle = S.doc.accent; ctx.beginPath(); ctx.roundRect(W / 2 - r * (f.text.n > 99 ? 1.5 : 1.15), top, r * (f.text.n > 99 ? 3 : 2.3), r * 1.9, r * 0.95); ctx.fill()
+    const c = new THREE.Color(S.doc.accent).getHSL({}, THREE.SRGBColorSpace); ctx.fillStyle = c.l > 0.7 ? '#1a1a1a' : '#fff'; ctx.font = `700 ${29 * k}px ${FONT}`; ctx.fillText(f.text.n, W / 2, top + r * 0.99)
+    ctx.fillStyle = main; const y = put(note, top + r * 1.9 + 10 * k); if (more) { ctx.fillStyle = soft; put(more, y + 3 * k) }
+  }
+  ctx.restore()
 }
 
 // End spots: see-through copies, on screen only. They live with the handles, so they can never reach the PDF.

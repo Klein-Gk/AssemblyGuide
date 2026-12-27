@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Assembly Guide</title>
 <meta name="viewport" content="width=device-width"><link rel="stylesheet" href="style.css"></head>
-<body>
+<body data-drop="Drop to add">
 <header id="bar">
   <div class="row start"><button id="gohome" title="All projects">Home</button><input id="title" aria-label="Guide title" placeholder="Name your guide" autocomplete="off"></div>
-  <nav id="tabs"><button data-tab="arrange">Put together</button><button data-tab="steps">Steps</button><button data-tab="words">Words &amp; pictures</button><button data-tab="pages">Pages</button></nav>
-  <div class="row"><button id="undo" title="Undo (⌘Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button><button id="open">Open</button><button id="save" title="Save a project file you can keep or share">Save</button><button id="pdf" class="go">Export PDF</button></div>
+  <nav id="tabs"><button data-tab="arrange">Put together</button><button data-tab="steps">Steps</button><button data-tab="words">Words &amp; pictures</button><button data-tab="pages">Pages</button><button data-tab="film">Animation</button></nav>
+  <div class="row"><button id="undo" title="Undo (⌘Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button><button id="open">Open</button><button id="save" title="Save a project file you can keep or share">Save</button><button id="pdf" class="go">Export PDF</button><button id="video" class="go" hidden>Export video</button></div>
 </header>
 <main id="app">
   <aside id="left"></aside>
@@ -15,12 +15,12 @@
   <div class="split" id="sleft" role="separator" aria-orientation="vertical" aria-label="Resize left panel" tabindex="0"></div>
   <div class="split" id="sright" role="separator" aria-orientation="vertical" aria-label="Resize right panel" tabindex="0"></div>
   <div class="split" id="stime" role="separator" aria-orientation="horizontal" aria-label="Resize timeline" tabindex="0"></div>
-<div id="empty"><div><h1>Turn your 3D prints into a step-by-step PDF</h1><p>Drop your 3MF, STL or STEP files anywhere in this window. For several STLs, drop them all at once.</p>
+<div id="empty"><div><h1>Turn your 3D prints into step-by-step instructions</h1><p>Drop your 3MF, STL or STEP files anywhere in this window. For several STLs, drop them all at once. A saved project file (.asmguide) opens here too.</p>
   <div class="row"><button id="choose" class="go">Choose files</button></div></div></div>
 </main>
-<section id="home" aria-label="Projects"><nav id="shelf"><div class="top"><button id="homenew" class="go">New project</button><button id="homeopen">Open a file</button></div><div id="folders"></div><button id="archive" class="place">Archive</button></nav><div id="shown"><h1></h1><div id="projects"></div></div></section>
+<section id="home" aria-label="Projects"><nav id="shelf"><div class="top"><button id="homenew" class="go">New project</button></div><div id="folders"></div><button id="archive" class="place">Archive</button></nav><div id="shown"><h1></h1><div id="projects"></div></div></section>
 <dialog id="ask" aria-labelledby="askt"><h2 id="askt"></h2><p></p><form method="dialog" class="row"><span class="grow"></span><button value="" autofocus>Cancel</button><button value="yes" class="bad">Delete</button></form></dialog>
 <div id="menu" role="menu" hidden></div>
-<div id="busy" hidden role="status"><p></p></div><div id="toast" role="status"></div>
+<div id="busy" hidden role="status"><div><p></p><button id="halt" hidden>Cancel</button></div></div><div id="toast" role="status"></div>
 <input type="file" id="file" multiple hidden accept=".3mf,.stl,.step,.stp,.asmguide"><input type="file" id="picfile" multiple hidden accept="image/*"><input type="file" id="logofile" hidden accept="image/*">
 <script src="app.js"></script></body></html>

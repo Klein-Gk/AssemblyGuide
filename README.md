@@ -1,6 +1,6 @@
 # Assembly Guide
 
-A Mac and Windows app that turns 3D prints into step-by-step PDF instructions. Everything stays on your computer.
+A Mac and Windows app that turns 3D prints into step-by-step PDF instructions and assembly videos. Everything stays on your computer.
 
 1. **Put together**: open 3MF, STL or STEP files and arrange the parts as they sit when finished. *Join faces* snaps two flat faces together.
 2. **Steps**: each move you save becomes a step, with its arrow. Edit the text, tips, hardware and view of each step.
@@ -11,6 +11,9 @@ A Mac and Windows app that turns 3D prints into step-by-step PDF instructions. E
    The timeline shows every move. Drag a block to another step to reorder.
 3. **Words & pictures**: type straight onto the finished pages to change the title and instructions. Add text, pictures and blank pages, and drag things where you want them.
 4. **Pages**: pick 1, 2 or 4 steps per page, paper, style and cover, then *Export PDF*.
+5. **Animation**: the same steps as a film. Every part moves from its start spot to its end spot, one move after another, section by section. Set the speed, the order of the moves, the view of each step, the shape and the background, then *Export video* (MP4, 1080p). Moves saved together play together.
+
+For big projects, *New section* in *Steps* (or dropping files there) adds another group of parts with its own steps, timeline and title page in the PDF. *The sections made so far* starts a section that puts finished ones together; each moves as one piece.
 
 *Isometric*, in the corner of the viewer, sets that view to isometric. *Make all isometric* in *Pages* does it for every picture.
 
@@ -41,6 +44,7 @@ The app lands in `windows/out/`. Zip that folder to share it.
 - `src/model.js`: the guide's data, step order, directions, joining faces
 - `src/scene.js`: the drawings
 - `src/pages.js`: the PDF pages
+- `src/film.js`: the animation and the video file
 - `src/main.js`, `ui/`: the screens (`ui/app.js` and `ui/occt-*` are generated)
 - `Sources/AssemblyGuide/main.swift`: window, menus, saving, PDF
 - Your projects: `~/Library/Application Support/Assembly Guide/projects/`
@@ -57,6 +61,8 @@ Uses Playwright from `../fidget-generator`, and never touches your data. Put `BR
     node tests/home.cjs /tmp/out
     node tests/width.cjs /tmp/out
     node tests/iso.cjs /tmp/out
+    node tests/sections.cjs /tmp/out
+    node tests/film.cjs /tmp/out
     node tests/groups.cjs /tmp/out
     node tests/panels.cjs /tmp/out
     node tests/fill.cjs /tmp/out [model files...]

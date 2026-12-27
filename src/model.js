@@ -6,7 +6,7 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 export const uid = () => Math.random().toString(36).slice(2, 10)
 export const blank = () => ({
   v: 1, title: '', by: '', intro: '', logo: null, paper: 'letter', perPage: 2, accent: '#d9472b', look: 'real',
-  labels: true, cover: true, partsPage: true, parts: [], groups: [], steps: [], pages: [], items: [], styles: { title: {}, note: {} }, view: { ...VIEW }, plate: false
+  labels: true, cover: true, partsPage: true, parts: [], groups: [], sections: [], steps: [], pages: [], items: [], styles: { title: {}, note: {} }, view: { ...VIEW }, film: {}, plate: false
 })
 export const VIEW = { az: 0.6, el: 0.5, zoom: 1, px: 0, py: 0 }
 export const DIRS = {
@@ -128,7 +128,10 @@ const moved = (id, i) => S.doc.steps.slice(0, i).some(s => s.parts.some(x => x.i
 export function standing(p, i) {
   let at = null, later = false
   S.doc.steps.forEach((s, j) => { const x = s.parts.find(x => x.id === p.id); if (x) j < i ? at = x : later = true })
-  return at ? { ...p, ...endOf(at) } : later ? null : p
+  if (at) return { ...p, ...endOf(at) }
+  if (!later) return p
+  const s = S.doc.steps.slice(i).find(s => s.parts.some(x => x.id === p.id)); if (s.sec === p.sec) return null
+  const x = s.parts.find(x => x.id === p.id), e = endOf(x); return { ...p, pos: x.start ? e.pos.map((v, k) => v + x.start[k]) : e.pos, quat: x.quat || e.quat }      // built in its own section without a move there: it waits where the later move picks it up
 }
 /** Keeps the rule above true after moves are added, removed or reordered. */
 export function settle() {
@@ -140,24 +143,79 @@ export function settle() {
 }
 /** Moves a part's (or group's) move from step a to step b (b may be one past the end). Returns its new step, or -1 if that part already moves there. */
 export function shiftMove(ids, a, b) {
-  const st = S.doc.steps, from = st[a]; if (st[b]?.parts.some(x => ids.includes(x.id))) return -1
+  const st = S.doc.steps, from = st[a], past = b >= st.length || st[b].sec !== from.sec; if (!past && st[b].parts.some(x => ids.includes(x.id))) return -1
   const xs = from.parts.filter(x => ids.includes(x.id)); from.parts = from.parts.filter(x => !ids.includes(x.id))
-  if (b >= st.length) st.push(newStep())
+  if (past) st.splice(b, 0, inSec(newStep(), from.sec))
   st[b].parts.push(...xs)
   if (!from.parts.length && !from.hardware.length && from.note == null && !from.tip) { st.splice(a, 1); if (a < b) b-- }
   return b
 }
 
+// ---------- sections: each has its own parts and a run of steps. `uses` lists finished sections that are shown in it too.
+export const section = id => S.doc.sections.find(s => s.id === id)
+export const inSec = (o, sec) => sec ? Object.assign(o, { sec }) : o
+export const ownParts = sec => sec ? S.doc.parts.filter(p => p.sec === sec) : S.doc.parts
+/** The section's own parts, then those of the finished sections it uses. */
+export const partsIn = sec => sec ? [...ownParts(sec), ...(section(sec)?.uses || []).flatMap(ownParts)] : S.doc.parts
+/** Its run of steps: [index of the first, how many]. An empty section sits right after the sections before it. */
+export function stepsOf(sec) {
+  const st = S.doc.steps; if (!sec) return [0, st.length]
+  const n = st.filter(s => s.sec === sec).length; if (n) return [st.findIndex(s => s.sec === sec), n]
+  const before = S.doc.sections.slice(0, S.doc.sections.findIndex(s => s.id === sec)).map(s => s.id); return [st.filter(s => before.includes(s.sec)).length, 0]
+}
+/** Everything in a section where it stands once the section is finished. */
+export const finished = sec => { const [o, n] = stepsOf(sec); return partsIn(sec).map(p => standing(p, o + n)).filter(Boolean) }
+/** Makes a section. The first time, what is already there becomes section 1. */
+export function addSection(name, uses = []) {
+  const ss = S.doc.sections
+  if (!ss.length && S.doc.parts.length) { const s = { id: uid(), name: 'Section 1', uses: [] }; ss.push(s); for (const o of [...S.doc.parts, ...S.doc.steps]) o.sec = s.id }
+  const s = { id: uid(), name: name || `Section ${ss.length + 1}`, uses }; ss.push(s); return s.id
+}
+/** Sets new parts down next to everything else, so sections don't sit inside each other. */
+export function putBeside(ps, others) {
+  if (!ps.length || !others.length) return
+  const a = box(others), b = box(ps), gap = Math.max(10, a.getSize(new THREE.Vector3()).x * 0.15), d = [a.max.x + gap - b.min.x, (a.min.y + a.max.y - b.min.y - b.max.y) / 2, 0]
+  for (const p of ps) for (const o of [p, p.asm]) if (o) o.pos = o.pos.map((v, i) => v + d[i])
+}
+export function removeSection(id) {
+  removeParts(ownParts(id).map(p => p.id)); S.doc.steps = S.doc.steps.filter(s => s.sec !== id); S.doc.sections = S.doc.sections.filter(s => s.id !== id)
+  for (const s of S.doc.sections) s.uses = s.uses.filter(u => u !== id)
+  S.doc.items = S.doc.items.filter(x => x.on !== id)
+}
+export const usesPart = (sec, other) => S.doc.steps.some(s => s.sec === sec && s.parts.some(x => part(x.id)?.sec === other))
+/** Swaps two neighbours. Not possible when one is built from the other. */
+export function swapSections(i, j) {
+  const ss = S.doc.sections, [a, b] = [ss[i], ss[j]]; if (!a || !b || a.uses.includes(b.id) || b.uses.includes(a.id)) return false
+  ss[i] = b; ss[j] = a; S.doc.steps = ss.flatMap(s => S.doc.steps.filter(o => o.sec === s.id)); return true
+}
+export const poses = () => new Map(S.doc.parts.map(p => [p.id, { pos: [...p.pos], quat: [...p.quat] }]))
+/** After arranging a part whose section was already used in a later one: its earlier and later spots change along with it. */
+export function follow(old) {
+  const mat = o => M(o), put = (m, o) => { const pos = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(pos, q, new THREE.Vector3()); o.pos = pos.toArray(); o.quat = q.toArray(); return o }
+  for (const p of S.doc.parts) {
+    const was = old.get(p.id); if (!was || (was.pos.every((v, i) => v === p.pos[i]) && was.quat.every((v, i) => v === p.quat[i]))) continue
+    const xs = S.doc.steps.flatMap(s => s.parts.filter(x => x.id === p.id).map(x => ({ x, out: s.sec !== p.sec }))), k = xs.findIndex(o => o.out); if (k < 0) continue
+    const by = mat(was).invert().multiply(mat(p))
+    for (const { x, out } of xs.slice(Math.max(0, k - 1))) {
+      const e = x.end || was, to = put(mat(e).multiply(by), {})
+      if (out && (x.start || x.quat)) { const s = put(mat({ pos: e.pos.map((v, i) => v + (x.start?.[i] || 0)), quat: x.quat || e.quat }).multiply(by), {}); if (x.start) x.start = s.pos.map((v, i) => v - to.pos[i]); if (x.quat) x.quat = s.quat }
+      if (x.end) x.end = to
+    }
+  }
+}
+
 // ---------- groups: named sets of parts that move as one
 export const groupOf = id => S.doc.groups.find(g => g.parts.includes(id))
+/** In a section, a finished section brought in from before counts as one group. */
+export const clusterOf = (id, sec) => { const p = sec && part(id), s = p && p.sec !== sec && section(p.sec); return s ? { id: s.id, name: s.name, parts: ownParts(s.id).map(o => o.id) } : groupOf(id) }
 /** The part's group, or just the part itself. */
-export const mates = id => groupOf(id)?.parts || [id]
+export const mates = (id, sec) => clusterOf(id, sec)?.parts || [id]
 /** Those of its group that move in step i. */
-export const matesIn = (id, i) => mates(id).filter(m => S.doc.steps[i]?.parts.some(x => x.id === m))
+export const matesIn = (id, i) => mates(id, S.doc.steps[i]?.sec).filter(m => S.doc.steps[i]?.parts.some(x => x.id === m))
 /** ids gathered so each group counts once: [{ ids, group? }] */
-export function units(ids) {
+export function units(ids, sec) {
   const seen = new Set(), out = []
-  for (const id of ids) if (!seen.has(id)) { const u = mates(id).filter(m => ids.includes(m)); u.forEach(m => seen.add(m)); out.push({ ids: u, group: u.length > 1 ? groupOf(id) : null }) }
+  for (const id of ids) if (!seen.has(id)) { const u = mates(id, sec).filter(m => ids.includes(m)), g = clusterOf(id, sec); u.forEach(m => seen.add(m)); out.push({ ids: u, group: u.length > 1 || (g && g.id !== groupOf(id)?.id) ? g : null }) }
   return out
 }
 export const unitName = u => u.group ? u.group.name : part(u.ids[0]).name
@@ -179,15 +237,18 @@ function fuse(ps) {
   })) }
 }
 
-/** Everything needed to draw step i: where each part is, how far it is pulled out, and its arrow. */
-export function stepState(i) {
-  const st = S.doc.steps[i], here = new Set(st.parts.map(x => x.id)), hidden = new Set(st.hidden)
+/** Everything needed to draw step i: where each part is, how far it is pulled out, and its arrow. The film always starts from the start spots, even when the picture shows the step finished. */
+export function stepState(i, film) {
+  const st = S.doc.steps[i], joined = st.apart === false && !film, here = new Set(st.parts.map(x => x.id)), hidden = new Set(st.hidden)
   // Every other part, where it stands by now. Parts that never move are simply there from the start.
-  const there = S.doc.parts.filter(p => !here.has(p.id)).map(p => standing(p, i)).filter(Boolean), before = there.filter(p => !hidden.has(p.id))
+  const guest = p => !!st.sec && p.sec !== st.sec, movesHere = (p, a, b) => S.doc.steps.slice(a, b).some(s => s.sec === st.sec && s.parts.some(x => x.id === p.id))
+  // A finished section that joins in a later step stays out of the picture until then.
+  const there = partsIn(st.sec).filter(p => !here.has(p.id) && !(guest(p) && !movesHere(p, 0, i) && movesHere(p, i + 1))).map(p => standing(p, i)).filter(Boolean), before = there.filter(p => !hidden.has(p.id))
   let items = st.parts.map(x => ({ x, p: part(x.id) })).filter(o => o.p).map(({ x, p }) => ({ x, p: { ...p, ...endOf(x) }, was: moved(x.id, i) && standing(p, i) }))
   let base = []
-  const again = there.length ? [] : items.filter(o => o.was).map(o => o.p)      // all that is there so far moves in this very step
-  if (!there.length && !again.length && items.length && !items[0].x.start) { const first = mates(items[0].x.id); base = items.filter(o => first.includes(o.x.id)).map(o => o.p); items = items.filter(o => !first.includes(o.x.id)) }
+  const still = o => guest(o.p) && !movesHere(o.p, 0, i) && o.was.pos.every((v, k) => Math.abs(v - o.p.pos[k]) < 0.01)      // a finished section that just stands there to begin with
+  const again = there.length ? [] : items.filter(o => o.was && !still(o)).map(o => o.p)      // all that is there so far moves in this very step
+  if (!there.length && !again.length && items.length && !items[0].x.start) { const first = mates(items[0].x.id, st.sec); base = items.filter(o => first.includes(o.x.id)).map(o => o.p); items = items.filter(o => !first.includes(o.x.id)) }
   const placed = [...before, ...base, ...again], solid = [...there, ...base, ...again], moves = [], groups = new Map()
   // Arrow: from the edge of what moves, at its starting spot, to the middle of its end spot. A group gets one.
   const arrows = ms => {
@@ -196,10 +257,10 @@ export function stepState(i) {
     d.divideScalar(len); const half = start.dot(d) - span(at, d)[0]
     ms[0].arrow = [len - half > len * 0.35 ? start.clone().addScaledVector(d, -half) : start, end]
   }
-  for (const u of units(items.map(o => o.x.id))) {
+  for (const u of units(items.map(o => o.x.id), st.sec)) {
     const os = items.filter(o => u.ids.includes(o.x.id))
     const onward = o => o.was && !o.x.start && o.x.dir === 'auto'      // moves again: starts from where it was left
-    if (os.some(o => o.x.start || onward(o)) && st.apart !== false) {
+    if (os.some(o => o.x.start || onward(o)) && !joined) {
       const lead = os.find(o => o.x.start)?.x.start
       const ms = os.map(o => {
         const off = new THREE.Vector3(...(o.x.start || (onward(o) ? o.was.pos.map((v, k) => v - o.p.pos[k]) : lead || [0, 0, 0]))), z = off.z / (off.length() || 1)
@@ -215,10 +276,11 @@ export function stepState(i) {
   const size = box([...placed, ...items.map(o => o.p)]).getSize(new THREE.Vector3()).length() || 1
   for (const g of groups.values()) {
     const gap = size * 0.16 * (st.gap ?? 1), [, top] = span(placed, g.v), [low] = span(g.us.flat(), g.v)
-    const dist = st.apart === false ? 0 : Math.max(0, top - low) + gap
+    const dist = joined ? 0 : Math.max(0, top - low) + gap
     for (const ps of g.us) { const ms = ps.map(p => ({ p, dir: g.name, off: g.v.clone().multiplyScalar(dist), arrow: null })); arrows(ms); moves.push(...ms) }
   }
-  return { before, base, moves, there, news: st.parts.map(x => part(x.id)).filter(Boolean) }
+  const news = st.parts.map(x => part(x.id)).filter(Boolean)
+  return { before, base, moves, there, news: news.filter(p => !guest(p)), guests: [...new Set(news.filter(guest).map(p => section(p.sec).name))] }
 }
 
 /** An extra blank page. where: 'cover', 'start', 'end' or the id of the step it follows. */
@@ -229,23 +291,24 @@ export const imagesIn = doc => (doc.items || []).filter(b => b.kind === 'image')
 export const newStep = (parts = []) => ({ id: uid(), parts: parts.map(id => ({ id, dir: 'auto' })), gap: 1, note: null, tip: '', hardware: [], hidden: [], view: null, apart: true })
 
 /** True when nothing touches anything else, i.e. the parts are still spread out for printing. */
-export function looksLaidOut() {
-  const b = S.doc.parts.map(p => box([p]).expandByScalar(0.3))
+export function looksLaidOut(ps = S.doc.parts) {
+  const b = ps.map(p => box([p]).expandByScalar(0.3))
   return b.length > 1 && !b.some((x, i) => b.some((y, j) => j > i && x.intersectsBox(y)))
 }
 
-export function autoNote(i) {
-  const st = S.doc.steps[i], ks = kinds(), s = stepState(i), list = ps => {
-    const us = units(ps.map(p => p.id)), named = us.filter(u => u.group).map(u => u.group.name)
+/** film: without the letters and arrows that only the pages have. */
+export function autoNote(i, film) {
+  const st = S.doc.steps[i], ks = kinds(), s = stepState(i, film), list = ps => {
+    const us = units(ps.map(p => p.id), st.sec), named = us.filter(u => u.group).map(u => u.group.name)
     const m = new Map(); for (const p of us.filter(u => !u.group).map(u => part(u.ids[0]))) { const k = kindOf(ks, p.id); m.set(k, (m.get(k) || 0) + 1) }
-    const t = [...named, ...[...m].map(([k, n]) => `${n > 1 ? n + ' × ' : ''}${k.name} (${k.label})`)]
+    const t = [...named, ...[...m].map(([k, n]) => `${n > 1 ? n + ' × ' : ''}${k.name}${film ? '' : ` (${k.label})`}`)]
     return t.length > 1 ? t.slice(0, -1).join(', ') + ' and ' + t.at(-1) : t[0]
   }
   if (!st.parts.length) return ''
   const out = []
   if (s.base.length) out.push(`Start with ${list(s.base)}.`)
   const by = new Map(); for (const m of s.moves) { const k = m.again ? 'again' : m.dir === 'up' || m.dir === 'down' ? m.dir : 'side'; by.set(k, [...(by.get(k) || []), m.p]) }
-  for (const [k, ps] of by) out.push(k === 'again' ? `Move ${list(ps)} in the direction of the arrow.` : k === 'up' ? `Lower ${list(ps)} into place from above.` : k === 'down' ? `Fit ${list(ps)} from underneath.` : `Fit ${list(ps)} in the direction of the arrow.`)
+  for (const [k, ps] of by) out.push(film ? (k === 'again' ? `Move ${list(ps)}.` : k === 'up' ? `Lower ${list(ps)} into place.` : k === 'down' ? `Fit ${list(ps)} from underneath.` : `Fit ${list(ps)} into place.`) : k === 'again' ? `Move ${list(ps)} in the direction of the arrow.` : k === 'up' ? `Lower ${list(ps)} into place from above.` : k === 'down' ? `Fit ${list(ps)} from underneath.` : `Fit ${list(ps)} in the direction of the arrow.`)
   return out.join(' ')
 }
 
@@ -255,9 +318,9 @@ export function rotateAbout(p, q, about) {
   p.quat = q.clone().multiply(new THREE.Quaternion(...p.quat)).normalize().toArray()
 }
 /** Starting spots and picked directions turn along with the whole model. */
-export function turnStarts(q, c) {
+export function turnStarts(q, c, sec) {
   const turn = v => new THREE.Vector3(...v).applyQuaternion(q).toArray()
-  for (const s of S.doc.steps) for (const x of s.parts) { if (x.start) x.start = turn(x.start); if (x.vec) x.vec = turn(x.vec); if (x.end) rotateAbout(x.end, q, c); if (x.quat) x.quat = q.clone().multiply(new THREE.Quaternion(...x.quat)).toArray() }
+  for (const s of S.doc.steps) if (!sec || s.sec === sec) for (const x of s.parts) { if (sec && part(x.id).sec !== sec) continue; if (x.start) x.start = turn(x.start); if (x.vec) x.vec = turn(x.vec); if (x.end && !(sec && S.doc.steps.slice(S.doc.steps.indexOf(s) + 1).find(o => o.parts.some(y => y.id === x.id))?.sec !== sec)) rotateAbout(x.end, q, c); if (x.quat) x.quat = q.clone().multiply(new THREE.Quaternion(...x.quat)).toArray() }
 }
 /** The whole flat face around one triangle: centre, normal and outline triangles, in world space. */
 export function flatFace(p, m, face) {
@@ -297,7 +360,7 @@ export function separate(id) {
   const p = part(id), at = S.doc.parts.indexOf(p)
   const made = p.meshes.map((m, i) => {
     const pos = new THREE.Vector3(), q = new THREE.Quaternion(); meshMatrix(p, m).decompose(pos, q, new THREE.Vector3())
-    return { id: i ? uid() : p.id, name: i ? `${p.name} ${i + 1}` : p.name, color: m.color, pos: pos.toArray(), quat: q.toArray(), meshes: [{ geo: m.geo, color: m.color, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] }
+    return { ...(p.sec && { sec: p.sec }), id: i ? uid() : p.id, name: i ? `${p.name} ${i + 1}` : p.name, color: m.color, pos: pos.toArray(), quat: q.toArray(), meshes: [{ geo: m.geo, color: m.color, pos: [0, 0, 0], quat: [0, 0, 0, 1] }] }
   })
   S.doc.parts.splice(at, 1, ...made); groupOf(id)?.parts.push(...made.slice(1).map(m => m.id))
 }

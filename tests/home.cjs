@@ -40,7 +40,7 @@ srv.listen(0, async () => {
     await more(title, 'Delete project'); await wait(100); await shot('h3-delete'); await p.click('#ask >> text=Cancel'); await wait(100); assert.equal((await names()).length, 2); await more(title, 'Delete project'); await p.click('#ask .bad'); await wait(150); assert.equal((await names()).length, 1); assert(!(await names()).includes(title))
     await p.setInputFiles('#file', file); await wait(500); await home(); assert.equal((await names())[0], title); assert.equal((await names()).length, 2)
     // buttons sit in the upper left corner, the small Archive tab at the bottom left
-    const B = async s => p.locator(s).boundingBox(), nb = await B('#homenew'), ob = await B('#homeopen'), ab = await B('#archive'); assert(nb.x < 20 && nb.y < 20 && ob.y < 20 && ob.x < 240, 'top left'); assert(ab.x < 20 && ab.y + ab.height > 840 && ab.width < 110, 'bottom left ' + JSON.stringify(ab))
+    const B = async s => p.locator(s).boundingBox(), nb = await B('#homenew'), ab = await B('#archive'); assert.equal(await p.locator('#shelf .top button').count(), 1); assert(nb.x < 20 && nb.y < 20, 'top left'); assert(ab.x < 20 && ab.y + ab.height > 840 && ab.width < 110, 'bottom left ' + JSON.stringify(ab))
     // folders: made and named, filled by menu and by dragging
     const t1 = await at(), other = (await names()).find(n => n !== title)
     await p.click('#newfolder'); await wait(120); await p.keyboard.type('Boxes'); await p.keyboard.press('Enter'); await wait(150); assert.deepEqual(await folders(), ['Boxes0'])

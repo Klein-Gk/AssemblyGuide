@@ -6,7 +6,8 @@ const used = [
   ['occt-import-js', 'Open CASCADE Technology, the geometry library inside occt-import-js', 'https://dev.opencascade.org', ['dist/license.occt.txt']],
   ['three', 'draws the 3D models', 'https://github.com/mrdoob/three.js', ['LICENSE']],
   ['three-mesh-bvh', 'works out how parts fit', 'https://github.com/gkjohnson/three-mesh-bvh', ['LICENSE']],
-  ['fflate', 'opens 3MF and project files', 'https://github.com/101arrowz/fflate', ['LICENSE']]
+  ['fflate', 'opens 3MF and project files', 'https://github.com/101arrowz/fflate', ['LICENSE']],
+  ['mp4-muxer', 'writes the video files', 'https://github.com/Vanilagy/mp4-muxer', ['LICENSE']]
 ]
 const line = '='.repeat(78)
 const out = ['Assembly Guide includes the open-source software below, unmodified. Thank you to its authors.',

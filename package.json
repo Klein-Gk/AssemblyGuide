@@ -1,7 +1,7 @@
 {
   "name": "assembly-guide",
   "private": true,
-  "version": "1.2.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "bundle": "esbuild src/main.js --bundle --minify --format=iife --outfile=ui/app.js && cp node_modules/occt-import-js/dist/occt-import-js.js node_modules/occt-import-js/dist/occt-import-js.wasm ui/",
@@ -10,6 +10,7 @@
   "dependencies": {
     "esbuild": "^0.28.2",
     "fflate": "^0.8.4",
+    "mp4-muxer": "^5.2.2",
     "occt-import-js": "^0.0.23",
     "three": "^0.187.0",
     "three-mesh-bvh": "^0.10.1"
